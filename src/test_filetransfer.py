@@ -6,7 +6,7 @@ import socket
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import filetransfer
 import protocol
@@ -123,6 +123,50 @@ class TestHandleIncomingFile(unittest.TestCase):
             [self.content(name) for name in self.files()],
             [b"AA", b"BB"],
         ) 
+
+    def test_14_stalled_sender_times_out(self):
+        # Gửi header + một phần nội dung rồi im lặng (không đóng kết nối).
+        a, b = socket.socketpair()
+        a.sendall(b"Minh|a.txt|100|0123")
+        try:
+            with patch.object(filetransfer, "RECV_TIMEOUT", 0.5), b:
+                with self.assertRaises(ConnectionError):
+                    filetransfer.handle_incoming_file(b, ("127.0.0.1", 0))
+        finally:
+            a.close()
+        self.assertEqual(self.files(), [])
+
+    def test_15_unsafe_filenames_are_cleaned(self):
+        cases = {
+            "evil.txt:stream": "evil.txt_stream",   # NTFS alternate data stream
+            "a\nb.txt": "a_b.txt",                  # xuống dòng
+            "CON.txt": "_CON.txt",                  # tên thiết bị Windows
+            "..\\..\\x.txt": "x.txt",               # đường dẫn kiểu Windows
+            "bad. ": "bad",                         # dấu chấm/khoảng trắng cuối
+        }
+        for sent, saved in cases.items():
+            self.receive(f"Minh|{sent}|1|", b"z")
+            self.assertIn(saved, self.files(), sent)
+
+    def test_16_dots_only_name_rejected(self):
+        with self.assertRaises(protocol.ProtocolError):
+            self.receive("Minh|..|1|", b"z")
+        self.assertEqual(self.files(), [])
+
+    def test_17_not_enough_disk_space(self):
+        with patch.object(filetransfer.shutil, "disk_usage", return_value=Mock(free=10)):
+            with self.assertRaises(protocol.ProtocolError):
+                self.receive("Minh|big.bin|100|", b"z" * 100)
+        self.assertEqual(self.files(), [])
+
+    def test_18_sender_name_cannot_inject_lines(self):
+        with patch.object(filetransfer.ui, "out") as out:
+            self.receive("Minh\n[*] Fake|a.txt|1|", b"z")
+        self.assertTrue(out.called)
+        for call in out.call_args_list:
+            self.assertNotIn("\n", call.args[0])
+
+
 class TestSendFile(unittest.TestCase):
     def check_send(self, name, body):
         with tempfile.TemporaryDirectory() as folder:
