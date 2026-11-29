@@ -23,6 +23,15 @@ pip install -r requirements.txt
 
 Lần đầu chạy, Windows có thể hỏi quyền mạng cho Python: chọn **Allow** (cả Private network). Nếu chặn, các máy sẽ không thấy nhau vì gói broadcast bị firewall chặn.
 
+### Khóa nhóm (làm một lần)
+
+Mọi kết nối được mã hóa (TLS 1.3) và gói tìm người được ký bằng một **khóa chung của nhóm**. Chương trình tự đọc khóa khi chạy, không hỏi mật khẩu.
+
+1. Một máy chạy: `python src/lanchat.py --gen-key` → tạo file `lanchat.key` ở thư mục gốc repo.
+2. Chép file `lanchat.key` sang thư mục gốc repo trên **mọi máy** trong nhóm (USB, nhắn riêng). File này nằm trong `.gitignore`: `git clone` sẽ không kèm theo, máy mới phải chép lại.
+
+Thay cho file, có thể đặt biến môi trường `LANCHAT_KEY` (64 ký tự hex). Hai máy khác khóa thì **không thấy nhau**; sau 15 giây chương trình in dòng nhắc kiểm tra khóa và giờ hệ thống (gói tìm người lệch giờ quá 30 giây bị bỏ).
+
 ## Chạy
 
 Luôn chạy từ **thư mục gốc** của repo, trong PowerShell, cmd hoặc terminal của VS Code (`prompt_toolkit` không chạy trong Git Bash):
@@ -36,6 +45,8 @@ python src/lanchat.py --name Nam
 | `--name` | (bắt buộc) | Tên hiển thị, 1–32 ký tự, không chứa `\|`, không trùng người khác |
 | `--port` | `5000` | Cổng TCP để nhận chat và file |
 | `--broadcast` | `255.255.255.255` | Địa chỉ broadcast cho gói tìm người |
+| `--gen-key` | | Tạo file khóa nhóm `lanchat.key` rồi thoát (không ghi đè file đã có) |
+| `--insecure` | | Chạy **không mã hóa**, chỉ để chụp Wireshark; mọi máy cùng bật mới thấy nhau |
 
 ### Thử nhiều instance trên một máy (không cần mạng)
 
@@ -67,7 +78,7 @@ Ví dụ:
 > /list
   1. Hoang        (192.168.1.12)  online
 > /chat 1
-[*] Connected to Hoang (192.168.1.12:5000)
+[*] Connected to Hoang (192.168.1.12:5000) [TLSv1.3]
 > chào Hoang
 [Nam] chào Hoang
 [Hoang] chào Nam
@@ -87,7 +98,8 @@ python src/test_protocol.py        # đóng gói/đọc frame TCP
 python src/test_chat.py            # chat, unread, kết nối trùng
 python src/test_discovery.py       # gói HELLO, phát hiện offline
 python src/test_filetransfer.py    # gửi/nhận file, tên file nguy hiểm, đứt kết nối
-python src/test_integration.py     # 3 instance thật trên loopback, 22 ca (1–2 phút)
+python src/test_secure.py          # khóa nhóm, ký HELLO, bắt tay TLS-PSK
+python src/test_integration.py     # instance thật trên loopback, có mã hóa, 27 ca (1–2 phút)
 ```
 
 Danh sách ca thử, kết quả và các việc cần làm tay trên 2 máy: [docs/checklist-kiem-thu.md](docs/checklist-kiem-thu.md).
@@ -102,6 +114,7 @@ src/
   protocol.py       đóng gói và đọc frame TCP
   chat.py           kết nối và chat TCP
   filetransfer.py   gửi/nhận file
+  secure.py         khóa nhóm, TLS-PSK cho TCP, ký gói HELLO
   state.py          hằng số và dữ liệu dùng chung (có lock)
   test_*.py         kiểm thử
 docs/
@@ -112,12 +125,14 @@ docs/
 Protocol (tóm tắt, chi tiết trong [docs/CONTRACT.md](docs/CONTRACT.md)):
 
 ```
-UDP :9999   HELLO|<name>|<tcp_port>|<status>
-TCP chat    HI|<name>|   MSG|<length>|<bytes>   BYE|
-TCP file    FILE|<sender>|<filename>|<size>|<bytes>
+UDP :9999   HELLO|<name>|<tcp_port>|<status>|<timestamp>|<HMAC>
+TCP chat    (trong TLS 1.3)  HI|<name>|   MSG|<length>|<bytes>   BYE|
+TCP file    (trong TLS 1.3)  FILE|<sender>|<filename>|<size>|<bytes>
 ```
 
-## Hạn chế
+## Bảo mật và hạn chế
 
-- Không mã hóa và không xác thực: người cùng mạng có thể đọc nội dung bằng Wireshark, hoặc giả tên người khác. Xem phần hạn chế trong báo cáo.
+- Người ngoài (không có `lanchat.key`) không đọc được tin nhắn/file, không giả được tên người khác, không sửa được dữ liệu trên đường đi. Chi tiết: [docs/bao-mat-thiet-ke.md](docs/bao-mat-thiet-ke.md).
+- Cả nhóm dùng **chung** một khóa: người có `lanchat.key` vẫn giả được thành viên khác. Lộ file khóa thì phải tạo khóa mới và chép lại cho cả nhóm.
+- Wireshark vẫn thấy ai nói chuyện với ai, kích thước và thời điểm gói; gói tìm người vẫn là chữ thường (chỉ không giả được).
 - Không có chat nhóm, không gửi tiếp được file bị đứt.

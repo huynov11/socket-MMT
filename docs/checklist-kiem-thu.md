@@ -17,6 +17,7 @@ Chạy từ gốc repo:
 | `python src/test_chat.py` | `chat.py`: chat, unread, kết nối trùng | OK |
 | `python src/test_discovery.py` | `discovery.py`: gói HELLO, timeout, loopback thật | 35/35 OK |
 | `python src/test_filetransfer.py` | `filetransfer.py` | 18/18 OK |
+| `python src/test_secure.py` | `secure.py`: khóa nhóm, ký/kiểm tra HELLO, chống phát lại, bắt tay TLS đúng/sai khóa | 14/14 OK (lặp 15 lần) |
 
 Các ca của `test_filetransfer.py`:
 
@@ -45,15 +46,15 @@ Các ca của `test_filetransfer.py`:
 
 ## 2. Kiểm thử tích hợp tự động (3 instance thật)
 
-Lệnh: `python src/test_integration.py`. Script chạy 3 instance `lanchat.py` (Nam, Hoang, Huy) trên loopback, gõ lệnh qua bàn phím giả lập rồi đọc màn hình.
-Kết quả ngày 29/11/2026: **22/22 PASS**.
+Lệnh: `python src/test_integration.py`. Script chạy 3 instance `lanchat.py` (Nam, Hoang, Huy) dùng chung một khóa nhóm ngẫu nhiên, và instance Evil dùng khóa khác, trên loopback; gõ lệnh qua bàn phím giả lập rồi đọc màn hình. Mọi kết nối TCP chạy trong TLS 1.3; các frame tự tạo (ca 14–16) gửi qua TLS bằng đúng khóa.
+Kết quả ngày 29/11/2026 (nhánh `c-security`): **27/27 PASS**, chạy 2 lần.
 
 | # | Ca | Cách thử | Kết quả thực tế |
 |---|---|---|---|
 | 1 | Khởi động | 3 instance, port 5101–5103 | In `[*] Listening on TCP port ...` |
 | 2 | Discovery | Chờ broadcast | `[*] Hoang is online`, `[*] Huy is online` |
 | 3 | `/list` | Nam gõ `/list` | Hiện đủ Hoang, Huy |
-| 4 | `/chat` | `/chat Hoang` | `[*] Connected to Hoang` |
+| 4 | `/chat` qua TLS | `/chat Hoang` | `[*] Connected to Hoang (127.0.0.1:5102) [TLSv1.3]` |
 | 5 | Unread | Nam nhắn khi Hoang chưa mở chat | `[*] New message from Nam (1 unread)` |
 | 6 | Xem tin chưa đọc | Hoang `/chat Nam` | In lại `[Nam] xin chào \| có dấu` (UTF-8 có dấu, có `\|`) |
 | 7 | Chat hai chiều | Hoang trả lời | Nam nhận `[Hoang] ok nhận rồi` |
@@ -72,27 +73,34 @@ Kết quả ngày 29/11/2026: **22/22 PASS**.
 | 20 | Tắt đột ngột khi đang gửi file | Kill tiến trình Nam lúc đang gửi 200 MB | Hoang báo `[!] ... thất bại`, không sót `.part` |
 | 21 | Peer chết | Sau khi kill Nam | `[!] Lost connection to Nam`, rồi `[*] Nam went offline` |
 | 22 | `/quit` | Huy `/quit` | Thoát, mã 0 |
+| 23 | Khác khóa | Evil chạy với khóa khác suốt bài test | Không ai thấy Evil, Evil không thấy ai |
+| 24 | Nhắc khi sai khóa | Chờ 15 giây | Evil in `[*] Chưa thấy ai online sau 15 giây: kiểm tra ... lanchat.key ...` |
+| 25 | Giả danh không TLS | Gửi `HI\|Quan\|MSG\|5\|hello` dạng chữ thường | Bị từ chối ở bắt tay, Hoang không hiện gì |
+| 26 | Giả danh qua TLS sai khóa | Như ca 25 nhưng qua TLS với khóa khác | Bắt tay thất bại (`TLSV1_ALERT_DECRYPT_ERROR`) |
+| 27 | Khóa hỏng | `LANCHAT_KEY=zz` | Chương trình dừng, mã 1, in `[!] Không bật được bảo mật` |
 
 ---
 
 ## 3. Kiểm thử bảo mật (giả mạo, dữ liệu độc)
 
-Chạy cục bộ ngày 29/11/2026 bằng script gọi thẳng các hàm của dự án. Không thuộc yêu cầu đề bài, ghi lại làm hạn chế cho báo cáo.
+Chạy cục bộ ngày 29/11/2026 bằng script gọi thẳng các hàm của dự án, **trước** khi có lớp bảo mật. Không thuộc yêu cầu đề bài. Thiết kế khắc phục: `docs/bao-mat-thiet-ke.md`.
 
 | Ca | Kết quả | Trạng thái |
 |---|---|---|
-| Gói `HELLO` giả tên người đang online, từ IP khác | Ghi đè được **port** của peer thật. Trên cùng mạng LAN, IP giả cũng được chọn vì `_choose_ip` ưu tiên IP cùng subnet (suy ra từ code) | **Chưa khắc phục**: cần xác thực (xem báo cáo) |
-| Kết nối TCP gửi `HI\|<tên người khác>\|` | Được nhận là người đó, không cần bằng chứng | **Chưa khắc phục**: cần xác thực |
+| Gói `HELLO` giả tên người đang online, từ IP khác | Ghi đè được **port** của peer thật. Trên cùng mạng LAN, IP giả cũng được chọn vì `_choose_ip` ưu tiên IP cùng subnet (suy ra từ code) | **Đã khắc phục** trên `c-security`: ký HMAC + giờ gửi (ca 23) |
+| Kết nối TCP gửi `HI\|<tên người khác>\|` | Được nhận là người đó, không cần bằng chứng | **Đã khắc phục** trên `c-security`: TLS-PSK (ca 25, 26) |
 | Header rác, trường dài > 255 byte | `ProtocolError`, không crash | OK |
 | Khai `FILE` ~1 TB rồi im lặng | Trước khi sửa: thread treo mãi. Sau khi sửa: hủy sau `RECV_TIMEOUT` (unit test 14) | Đã sửa |
 | Tên file chứa `\n`, `:`, tên thiết bị Windows | Đã làm sạch (unit test 15, 18) | Đã sửa |
-| Tin chat chứa `\n` | Được in nguyên văn, giả được dòng `[*] ...` khi xem lại tin chưa đọc | **Chưa khắc phục**, thuộc `chat.py` (B) |
+| Tin chat chứa `\n` | Được in nguyên văn, giả được dòng `[*] ...` khi xem lại tin chưa đọc | **Đã khắc phục** trên `c-security`: `ui.clean` trong `chat._deliver` |
 
 ---
 
 ## 4. Cần làm tay trên 2 máy thật (trước demo)
 
+- [ ] Chép cùng một file `lanchat.key` vào thư mục gốc repo trên cả hai máy; đồng bộ giờ Windows (lệch quá 30 giây thì không thấy nhau).
 - [ ] Hai máy cùng Wi-Fi/LAN thấy nhau trong vòng 3 giây; cho Python qua Windows Firewall.
+- [ ] Dòng `Connected to ...` có `[TLSv1.3]`. Thử một máy dùng khóa khác: hai bên không thấy nhau, sau 15 giây có dòng nhắc.
 - [ ] `/chat`, nhắn tiếng Việt có dấu hai chiều.
 - [ ] **Gõ dở một câu rồi bên kia nhắn tới**: dòng đang gõ không bị vỡ (đề mục 4.3; test tự động không kiểm được vì không có terminal thật).
 - [ ] Gửi một file thật (PDF, ảnh) vài chục MB, mở được file nhận.

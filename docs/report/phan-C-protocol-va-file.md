@@ -116,17 +116,50 @@ Các ca tích hợp gồm: tìm người, `/list`, chat hai chiều tiếng Vi�
 
 Chưa kiểm thử tự động được: hiển thị khi đang gõ dở (cần terminal thật) và chạy trên hai máy thật. Hai phần này kiểm tra tay trước buổi demo.
 
-## 5. Hạn chế và hướng phát triển
+## 5. Bảo mật
 
-Nhóm đã tự kiểm thử bảo mật cục bộ, bằng cách đưa gói giả mạo vào chính các hàm của chương trình. Kết quả:
+Đề không yêu cầu bảo mật; đây là phần nhóm làm thêm. Thiết kế đầy đủ: `docs/bao-mat-thiet-ke.md`.
+
+### 5.1. Lỗ hổng tìm ra khi tự kiểm thử
+
+Nhóm đưa gói giả mạo vào chính các hàm của chương trình (chạy cục bộ). Trước khi có lớp bảo mật:
+
+| Lỗ hổng | Kết quả thử |
+|---|---|
+| Gói `HELLO` không có xác thực | Gói `HELLO` mang tên người khác ghi đè được cổng của người đó (và có thể cả IP nếu kẻ gian cùng dải mạng); `/chat`, `/send` đi tới máy kẻ giả mạo |
+| `HI\|<tên>\|` không có bằng chứng danh tính | Kết nối gửi `HI\|Quan\|` được nhận là Quan |
+| Không mã hóa | Đọc được toàn bộ tin nhắn và file bằng Wireshark |
+| Tin chat chứa xuống dòng | Giả được dòng thông báo `[*] ...` |
+
+### 5.2. Cách khắc phục đã cài đặt
+
+- **Khóa nhóm:** 32 byte ngẫu nhiên trong file `lanchat.key` (tạo bằng `--gen-key`, chép tay sang các máy, không đưa lên Git). Chương trình tự đọc, không hỏi mật khẩu; thiếu khóa thì dừng.
+- **TCP – TLS 1.3 với khóa chia sẻ trước (TLS-PSK)**, dùng module `ssl` của thư viện chuẩn. Khi bắt tay, bên mở gửi một mã (*binder*) tính từ khóa; bên nhận tự tính lại, khác thì hủy. Sau đó mọi dữ liệu được mã hóa kèm thẻ xác thực (`TLS_CHACHA20_POLY1305_SHA256`), nên người không có khóa không vào được, không đọc được và không sửa được dữ liệu. Bắt tay phía nhận làm trong thread worker, để một kết nối im lặng không chặn acceptor.
+- **UDP – gói `HELLO` thêm giờ gửi và mã HMAC-SHA256:** `HELLO|name|port|status|timestamp|mac`. Sai mã hoặc lệch giờ quá 30 giây thì bỏ im lặng. Phát lại trong 30 giây vẫn lọt, nhưng khi `/chat` tới máy kẻ gian thì bắt tay TLS thất bại, nên lớp TCP mới là chỗ bảo vệ chính.
+- **Làm sạch** ký tự điều khiển trong tin chat, tên người gửi, tên file trước khi in.
+- `--insecure` (bật tay, cả hai bên) chỉ để chụp Wireshark khung `MSG`/`FILE`; chương trình không bao giờ tự lùi về không mã hóa.
+
+### 5.3. Vấn đề gặp khi cài và cách giải quyết
+
+| Vấn đề | Nguyên nhân | Cách giải quyết |
+|---|---|---|
+| Thỉnh thoảng bên nhận mất phần cuối dữ liệu | Server TLS 1.3 gửi "session ticket" sau bắt tay; bên gửi file gửi xong đóng ngay mà chưa đọc ticket; trên Windows, đóng socket khi còn dữ liệu chưa đọc sinh RST. Đo: 25/30 lần hỏng | Tắt session ticket (`num_tickets = 0`): 30/30 lần đạt |
+| Dòng `Connected to ... [None]` khi hai bên `/chat` cùng lúc | Kết nối thua (quy tắc kết nối trùng) bị đóng trước khi lấy phiên bản TLS | Lấy phiên bản ngay sau bắt tay |
+
+### 5.4. Kiểm thử
+
+`test_secure.py` 14/14; `test_integration.py` 27/27 (thêm 5 ca bảo mật: khác khóa không thấy nhau, dòng nhắc khi sai khóa, giả danh không TLS bị từ chối, TLS sai khóa bị từ chối, khóa hỏng thì dừng). Các test cũ vẫn đạt ở chế độ không mã hóa.
+
+### 5.5. Giới hạn còn lại
+
+- Cả nhóm dùng **chung** một khóa: người có `lanchat.key` vẫn giả được thành viên khác. Muốn phân biệt từng người cần khóa riêng (ví dụ mỗi máy một chứng chỉ, ghi nhớ "dấu vân tay" lần đầu gặp như SSH).
+- Lộ file khóa là lộ hết; phải tạo khóa mới và chép lại.
+- Wireshark vẫn thấy ai nói chuyện với ai, kích thước và thời điểm gói; gói `HELLO` vẫn là chữ thường.
+- Chưa kiểm tra: phiên bản Python thấp nhất hỗ trợ TLS-PSK, có forward secrecy hay không.
+
+## 6. Hướng phát triển khác
 
 | Hạn chế | Hậu quả | Hướng khắc phục |
 |---|---|---|
-| Gói `HELLO` không có xác thực | Người cùng mạng gửi `HELLO` mang tên người khác thì ghi đè được cổng (và có thể cả IP) của người đó; `/chat`, `/send` sẽ đi tới máy kẻ giả mạo | Cả nhóm dùng chung một khóa bí mật; mỗi gói kèm dấu thời gian và mã HMAC-SHA256 (`hmac` có sẵn trong thư viện chuẩn) |
-| `HI\|<tên>\|` không có bằng chứng danh tính | Ai cũng tự xưng là người khác được | Thử thách–trả lời bằng khóa chung khi mở kết nối |
-| Không mã hóa | Đọc được toàn bộ tin nhắn và file bằng Wireshark | TLS bằng module `ssl` của thư viện chuẩn |
-| Tin chat chứa xuống dòng được in nguyên văn | Giả được dòng thông báo `[*] ...` | Lọc ký tự điều khiển trước khi in, như đã làm cho tên file |
-| Không hỏi trước khi nhận file; giới hạn kích thước rất lớn (1 TB) | Người lạ gửi file tùy ý (đã chặn trường hợp vượt dung lượng đĩa) | Hỏi xác nhận `y/n`, giới hạn kích thước do người dùng đặt |
+| Không hỏi trước khi nhận file; giới hạn kích thước rất lớn (1 TB) | Người trong nhóm gửi file tùy ý (đã chặn trường hợp vượt dung lượng đĩa) | Hỏi xác nhận `y/n`, giới hạn kích thước do người dùng đặt |
 | Không gửi tiếp được file bị đứt | Phải gửi lại từ đầu | Thêm trường vị trí bắt đầu (offset) vào frame `FILE` |
-
-Mã hóa và xác thực nằm ngoài yêu cầu của đề, và CONTRACT của nhóm đã chốt không làm. Bảng trên là hướng phát triển.
