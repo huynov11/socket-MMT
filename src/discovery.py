@@ -14,6 +14,7 @@ import socket
 import threading
 import time
 
+import secure
 import state
 import ui
 
@@ -82,7 +83,7 @@ def _send_hello():
     global _last_send_error
     with state.lock:                                   # copy dữ liệu ra rồi thả lock ngay
         me = dict(state.me)
-    msg = f"HELLO|{me['name']}|{me['port']}|{me['status']}".encode("utf-8")
+    msg = secure.sign_hello(f"HELLO|{me['name']}|{me['port']}|{me['status']}").encode("utf-8")
 
     socks = []
     if _broadcast == DEFAULT_BROADCAST:
@@ -126,9 +127,12 @@ def _broadcaster():
 def _parse_hello(data: bytes):
     """Trả về (name, port, status) nếu gói hợp lệ, ngược lại None. Gói sai thì bỏ qua, không báo gì."""
     try:
-        parts = data.decode("utf-8").split("|")
+        text = secure.verify_hello(data.decode("utf-8"))   # sai chữ ký / lệch giờ -> None
     except UnicodeDecodeError:
         return None
+    if text is None:
+        return None
+    parts = text.split("|")
     if len(parts) != 4 or parts[0] != "HELLO":
         return None
     _, name, port_s, status = parts

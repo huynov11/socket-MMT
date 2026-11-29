@@ -20,6 +20,7 @@ LAN-Chat/
 │   ├── protocol.py         Huy
 │   ├── chat.py             Huy
 │   ├── filetransfer.py     Nam
+│   ├── secure.py           Nam  khóa nhóm, TLS-PSK, ký HELLO (xem §10)
 │   └── test_*.py           test của từng người
 └── docs/
     ├── CONTRACT.md · work.md
@@ -53,7 +54,7 @@ Luôn chạy lệnh từ **gốc repo**: `python src/lanchat.py ...`, `python sr
 
 ## 1. Môi trường & hằng số
 
-- Python 3.10+. Chỉ dùng thư viện chuẩn (`socket`, `threading`, `os`, `time`, `argparse`) + `prompt_toolkit` (`pip install prompt_toolkit`).
+- Python có hỗ trợ TLS-PSK trong module `ssl` (`SSLContext.set_psk_server_callback`; đã chạy trên 3.15.2, bản thấp nhất chưa kiểm chứng). Chỉ dùng thư viện chuẩn (`socket`, `threading`, `os`, `time`, `argparse`, `ssl`, `hmac`) + `prompt_toolkit` (`pip install prompt_toolkit`).
 - Chạy chương trình:
   ```
   python src/lanchat.py --name Quan [--port 5000] [--broadcast <broadcast>]
@@ -69,7 +70,8 @@ Luôn chạy lệnh từ **gốc repo**: `python src/lanchat.py ...`, `python sr
 | `MAX_FIELD` | 255 byte | độ dài tối đa của một trường header |
 | `MAX_MSG` | 65536 byte | độ dài tối đa một tin chat |
 | `CHUNK` | 65536 byte | kích thước khối khi gửi file |
-| `CONNECT_TIMEOUT` | 3 s | |
+| `CONNECT_TIMEOUT` | 3 s | kết nối + bắt tay TLS |
+| `HELLO_MAX_SKEW` | 30 s | gói `HELLO` lệch giờ hơn mức này thì bỏ |
 | `DOWNLOAD_DIR` | `downloads/` | |
 
 - **Tên người dùng:** 1–32 ký tự, **không chứa `|` và xuống dòng**, phải duy nhất trong LAN. Tiếng Việt có dấu được phép.
@@ -80,17 +82,19 @@ Luôn chạy lệnh từ **gốc repo**: `python src/lanchat.py ...`, `python sr
 ## 2. Protocol UDP – discovery (Hoàng)
 
 ```
-HELLO|<name>|<tcp_port>|<status>
-ví dụ: HELLO|Quan|5000|online
+HELLO|<name>|<tcp_port>|<status>|<timestamp>|<mac>
+ví dụ: HELLO|Quan|5000|online|1795897200|9f2c...(64 ký tự hex)
+mac = HMAC-SHA256(khóa nhóm, "HELLO|<name>|<tcp_port>|<status>|<timestamp>")
 ```
-Mã hóa UTF-8, gửi trong một datagram.
+Mã hóa UTF-8, gửi trong một datagram. `timestamp` là giây Unix lúc gửi. Chạy `--insecure` thì gói chỉ có 4 trường đầu như cũ.
 
 **Gửi**
 - Mỗi 3 giây gửi một lần. Khi người dùng gõ `/status` thì **gửi ngay**, không chờ đến chu kỳ tiếp theo.
 - Socket UDP: bật `SO_REUSEADDR` và `SO_BROADCAST`, bind vào `""`.
 
 **Nhận**
-- Tách gói bằng `|`. Gói chỉ hợp lệ khi:
+- Kiểm tra `mac` (bằng `hmac.compare_digest`) và `timestamp` lệch giờ máy mình không quá `HELLO_MAX_SKEW` (`secure.verify_hello`).
+- Tách phần còn lại bằng `|`. Gói chỉ hợp lệ khi:
   - có đủ 4 trường, trường đầu là `HELLO`;
   - port là số từ 1 đến 65535;
   - status là `online` hoặc `away`.
@@ -105,6 +109,7 @@ Mã hóa UTF-8, gửi trong một datagram.
 
 - Mỗi trường header kết thúc bằng `|`.
 - `length` và `size` tính theo **byte**, không tính theo số ký tự. Ví dụ `"chào"` có 4 ký tự nhưng là 5 byte UTF-8.
+- **Mọi kết nối TCP (chat và file) chạy trong TLS 1.3 với khóa chia sẻ trước (TLS-PSK)**: bên mở gọi `secure.wrap_client` ngay sau `create_connection`, bên nhận gọi `secure.wrap_server` trong thread worker (không trong acceptor). Khóa sai thì bắt tay thất bại, đóng kết nối. Các frame dưới đây đi bên trong TLS.
 - **Frame đầu tiên của một kết nối cho biết đó là kết nối chat hay kết nối file.**
 
 ### Kết nối chat
@@ -247,7 +252,7 @@ Hàm `main` bọc toàn bộ vòng lặp nhập lệnh trong `with patch_stdout(
   ```
   [*] Listening on TCP port 5000
   [*] Broadcasting presence on UDP port 9999
-  [*] Connected to Minh (192.168.1.12:6000)
+  [*] Connected to Minh (192.168.1.12:6000) [TLSv1.3]
   [*] New message from Huy (1 unread)
   [*] Switched to Quan — 2 unread:
   [*] Sending slides.pdf (2.4 MB) ... 40%      ← in mỗi 10%
@@ -286,4 +291,25 @@ Hàm `main` bọc toàn bộ vòng lặp nhập lệnh trong `with patch_stdout(
 
 ## 9. Không làm
 
-GUI, mã hóa, chat nhóm, gửi tiếp file bị đứt, gói `BYE` qua UDP (đã có timeout 10 s).
+GUI, chat nhóm, gửi tiếp file bị đứt, gói `BYE` qua UDP (đã có timeout 10 s), khóa riêng cho từng người (cả nhóm dùng chung một khóa).
+
+---
+
+## 10. Bảo mật – `secure.py` (Nam)
+
+Thiết kế, lỗ hổng và giới hạn: `docs/bao-mat-thiet-ke.md`.
+
+- Cả nhóm dùng chung một khóa 32 byte: file `lanchat.key` ở gốc repo (tạo bằng `python src/lanchat.py --gen-key`, chép tay sang các máy, **không đưa lên Git**) hoặc biến môi trường `LANCHAT_KEY` (64 ký tự hex).
+- `lanchat.py` nạp khóa lúc khởi động. Thiếu hoặc sai định dạng thì **dừng**. Chỉ chạy không mã hóa khi người dùng tự thêm `--insecure` (để chụp Wireshark); **không bao giờ tự lùi** về không mã hóa khi bắt tay lỗi.
+- Nội dung do người khác gửi tới (tin chat, tên người gửi, tên file) được thay ký tự điều khiển trước khi in (`ui.clean`).
+
+| Hàm | Mô tả |
+|---|---|
+| `gen_key(path=KEY_FILE)` | Tạo file khóa; đã có thì ném `FileExistsError` |
+| `load_key(path=KEY_FILE) -> bytes \| None` | Đọc `LANCHAT_KEY`, không có thì đọc file; không có cả hai thì `None`; sai định dạng thì `ValueError` |
+| `enable(key)` | Bật TLS-PSK và ký `HELLO`. Python không hỗ trợ TLS-PSK thì `RuntimeError` |
+| `wrap_server(sock)` / `wrap_client(sock)` | Bắt tay TLS (dùng timeout đang đặt trên `sock`); lỗi là `ssl.SSLError`, lớp con của `OSError` |
+| `tag(sock) -> str` | `" [TLSv1.3]"` hoặc `""` |
+| `sign_hello(text)` / `verify_hello(text)` | Thêm / kiểm tra `\|<timestamp>\|<mac>`; sai thì `verify_hello` trả `None` |
+
+Chưa gọi `enable()` thì mọi hàm để dữ liệu đi nguyên. Nhờ vậy các unit test cũ chạy ở chế độ không mã hóa.

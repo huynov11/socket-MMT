@@ -1,14 +1,32 @@
 # filetransfer.py (C)
 import tempfile
 import os
+import shutil
 import socket
 import threading
 
 import chat, state
 import protocol
+import secure
 import ui
 
 _finalize_lock = threading.Lock()
+
+# Hằng số nội bộ của C (giống HEADER_TIMEOUT trong chat.py), không thuộc CONTRACT §1.
+RECV_TIMEOUT = 30   # giây không nhận được byte nào thì hủy nhận file, không để thread treo mãi
+_BAD_CHARS = set('<>:"/\\|?*')   # ký tự Windows cấm trong tên file (":" còn tạo được alternate data stream)
+_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {f"{p}{i}" for p in ("COM", "LPT") for i in range(1, 10)}
+
+
+def safe_filename(name):
+    """Tên file an toàn để lưu: bỏ đường dẫn, thay ký tự cấm/điều khiển bằng _, tránh tên thiết bị Windows.
+    Trả về "" nếu không còn gì dùng được (ví dụ "", ".", "..")."""
+    name = os.path.basename(name.replace("\\", "/"))
+    name = "".join("_" if c in _BAD_CHARS or not c.isprintable() else c for c in name)
+    name = name.rstrip(" .").lstrip(" ")   # Windows tự cắt dấu chấm/khoảng trắng cuối tên
+    if name.split(".")[0].upper() in _RESERVED:
+        name = "_" + name
+    return name
 
 
 def human_size(n):
@@ -58,7 +76,8 @@ def _send_worker(peer, path, name):
     try:
         size = os.path.getsize(path)
         label = f"Sending {name} ({human_size(size)})"
-        with socket.create_connection((peer["ip"], peer["port"]), timeout=3) as sock:
+        raw = socket.create_connection((peer["ip"], peer["port"]), timeout=state.CONNECT_TIMEOUT)
+        with secure.wrap_client(raw) as sock:          # bắt tay TLS trong thời hạn CONNECT_TIMEOUT
             sock.settimeout(None)
             sock.sendall(f"FILE|{sender}|{name}|{size}|".encode("utf-8"))
             with open(path, "rb") as f:
@@ -75,15 +94,20 @@ def _send_worker(peer, path, name):
         ui.out(f"[!] Gửi {name} thất bại: {e}")
 
 def handle_incoming_file(sock, addr):
-    sender = protocol.read_until_bar(sock)
+    sock.settimeout(RECV_TIMEOUT)      # bên gửi im lặng quá lâu -> recv ném timeout (ConnectionError)
+    sender = ui.clean(protocol.read_until_bar(sock))
     name = protocol.read_until_bar(sock)
     size = protocol.read_size(sock, limit=1 << 40)
 
-    base = os.path.basename(name)
-    if base in ("", ".", ".."):
+    base = safe_filename(name)
+    if not base:
+        ui.out(f"[!] Từ chối file từ {sender}: tên file không hợp lệ")
         raise protocol.ProtocolError("tên file không hợp lệ")
 
     os.makedirs(state.DOWNLOAD_DIR, exist_ok=True)
+    if size > shutil.disk_usage(state.DOWNLOAD_DIR).free:
+        ui.out(f"[!] Từ chối {base} từ {sender}: không đủ dung lượng đĩa ({human_size(size)})")
+        raise protocol.ProtocolError("không đủ dung lượng đĩa")
     part = None
 
     try:

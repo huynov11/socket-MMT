@@ -18,6 +18,7 @@ import threading
 import discovery
 import filetransfer
 import protocol
+import secure
 import state
 import ui
 
@@ -98,6 +99,7 @@ def _accept_loop(srv):
 def _worker(conn, addr):
     try:
         conn.settimeout(HEADER_TIMEOUT)
+        conn = secure.wrap_server(conn)     # bắt tay TLS ở đây (không ở acceptor): kết nối im lặng chỉ giữ thread này
         kind = protocol.read_until_bar(conn)
         if kind == "HI":
             name = protocol.read_until_bar(conn)
@@ -131,7 +133,7 @@ def _receive_loop(name, sock):
 
 
 def _deliver(name, text):
-    line = f"[{name}] {text}"
+    line = ui.clean(f"[{name}] {text}")    # tin có xuống dòng không giả được dòng '[*] ...'
     with state.lock:
         state.history.setdefault(name, []).append(line)
         if state.current == name:
@@ -159,6 +161,8 @@ def open_chat(key):
         sock = None
         try:
             sock = socket.create_connection((peer["ip"], peer["port"]), timeout=state.CONNECT_TIMEOUT)
+            sock = secure.wrap_client(sock)      # bắt tay TLS trong thời hạn CONNECT_TIMEOUT
+            tls = secure.tag(sock)               # lấy ngay: nếu thua kết nối trùng, sock bị đóng ở dưới
             sock.settimeout(None)
             protocol.send_hi(sock, me)
         except (OSError, protocol.ProtocolError) as e:
@@ -171,7 +175,7 @@ def open_chat(key):
                              name=f"recv-{name}").start()
         else:
             _close(sock)     # bên kia cũng vừa mở tới mình và kết nối của họ thắng
-        ui.out(f"[*] Connected to {name} ({peer['ip']}:{peer['port']})")
+        ui.out(f"[*] Connected to {name} ({peer['ip']}:{peer['port']}){tls}")
 
     with state.lock:
         state.current = name
