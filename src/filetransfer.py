@@ -7,6 +7,7 @@ import threading
 
 import chat, state
 import protocol
+import secure
 import ui
 
 _finalize_lock = threading.Lock()
@@ -26,11 +27,6 @@ def safe_filename(name):
     if name.split(".")[0].upper() in _RESERVED:
         name = "_" + name
     return name
-
-
-def _printable(text):
-    """Bỏ ký tự điều khiển (xuống dòng, ESC, ...) để người gửi không in được dòng giả lên màn hình."""
-    return "".join(c if c.isprintable() else "?" for c in text)
 
 
 def human_size(n):
@@ -80,7 +76,8 @@ def _send_worker(peer, path, name):
     try:
         size = os.path.getsize(path)
         label = f"Sending {name} ({human_size(size)})"
-        with socket.create_connection((peer["ip"], peer["port"]), timeout=state.CONNECT_TIMEOUT) as sock:
+        raw = socket.create_connection((peer["ip"], peer["port"]), timeout=state.CONNECT_TIMEOUT)
+        with secure.wrap_client(raw) as sock:          # bắt tay TLS trong thời hạn CONNECT_TIMEOUT
             sock.settimeout(None)
             sock.sendall(f"FILE|{sender}|{name}|{size}|".encode("utf-8"))
             with open(path, "rb") as f:
@@ -98,7 +95,7 @@ def _send_worker(peer, path, name):
 
 def handle_incoming_file(sock, addr):
     sock.settimeout(RECV_TIMEOUT)      # bên gửi im lặng quá lâu -> recv ném timeout (ConnectionError)
-    sender = _printable(protocol.read_until_bar(sock))
+    sender = ui.clean(protocol.read_until_bar(sock))
     name = protocol.read_until_bar(sock)
     size = protocol.read_size(sock, limit=1 << 40)
 

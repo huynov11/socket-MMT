@@ -1,10 +1,12 @@
-# test_integration.py (C): kiểm thử tích hợp end-to-end.
+# test_integration.py (C): kiểm thử tích hợp end-to-end, CÓ bảo mật (TLS-PSK + ký HELLO).
 # Chạy 3 instance lanchat.py THẬT trên loopback (Nam:5101, Hoang:5102, Huy:5103, UDP 9999,
-# broadcast 127.255.255.255), gõ lệnh qua stdin như người dùng rồi đọc stdout để kiểm tra.
+# broadcast 127.255.255.255) dùng chung một khóa ngẫu nhiên, và 1 instance Evil:5104 dùng khóa KHÁC.
+# Gõ lệnh qua stdin như người dùng rồi đọc stdout để kiểm tra.
 # Chạy từ gốc repo:  python src/test_integration.py      (khoảng 1-2 phút, tạm dùng ~400 MB đĩa)
 # Không chạy được khi đang mở lanchat.py khác dùng các cổng trên.
 import hashlib
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -14,13 +16,19 @@ import threading
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "src"))
+import secure  # noqa: E402  (để tự mở kết nối TLS bằng đúng khóa của nhóm)
+
 SCR = tempfile.mkdtemp(prefix="lanchat_e2e_")   # mỗi instance một thư mục làm việc -> downloads/ riêng
+KEY = secrets.token_hex(32)                      # khóa của nhóm trong lần test này
+WRONG_KEY = secrets.token_hex(32)
 ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+secure.enable(bytes.fromhex(KEY))
 results = []
 
 
 class Peer:
-    def __init__(self, name, port):
+    def __init__(self, name, port, key=KEY):
         self.name, self.port = name, port
         self.dir = os.path.join(SCR, name)
         os.makedirs(self.dir, exist_ok=True)
@@ -29,7 +37,7 @@ class Peer:
             [sys.executable, "-u", "-B", os.path.join(REPO, "src", "lanchat.py"),
              "--name", name, "--port", str(port), "--broadcast", "127.255.255.255"],
             cwd=self.dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", bufsize=1, env=ENV)
+            text=True, encoding="utf-8", bufsize=1, env=dict(ENV, LANCHAT_KEY=key))
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
@@ -70,19 +78,24 @@ def sha(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
-def raw(port, data, close_after=0.0):
+def raw(port, data, close_after=0.0, tls=True):
+    """Tự mở kết nối và gửi byte tùy ý. tls=True: qua TLS bằng khóa đang bật trong module secure."""
     s = socket.create_connection(("127.0.0.1", port), timeout=3)
+    if tls:
+        s = secure.wrap_client(s)
     s.sendall(data)
     time.sleep(close_after)
     s.close()
 
 
 nam, hoang, huy = Peer("Nam", 5101), Peer("Hoang", 5102), Peer("Huy", 5103)
+evil = Peer("Evil", 5104, key=WRONG_KEY)    # cùng mạng, khác khóa: không được thấy ai, không ai thấy nó
 
 # 1. Khởi động + discovery
 ok = all(p.wait("Listening on TCP port", timeout=10) for p in (nam, hoang, huy))
 check("1. Khởi động 3 instance", ok, "cả 3 in '[*] Listening on TCP port ...'")
-ok = nam.wait("Hoang is online", timeout=10) and nam.wait("Huy is online", timeout=10) and hoang.wait("Nam is online", timeout=10)
+ok = all(p.wait(f"{other} is online", timeout=15)   # mỗi người phải thấy đủ 2 người kia trước khi /chat
+         for p in (nam, hoang, huy) for other in ("Nam", "Hoang", "Huy") if other != p.name)
 check("2. Phát hiện nhau qua UDP broadcast", bool(ok), nam.wait("Hoang is online") or "không thấy")
 
 # 3. /list
@@ -92,7 +105,8 @@ check("3. /list hiện người online", bool(line and nam.wait("Huy", since=m, 
 
 # 4. /chat + gửi tin tiếng Việt có dấu '|'
 m = nam.mark(); nam.cmd("/chat Hoang")
-check("4. /chat Hoang", bool(nam.wait("Connected to Hoang", since=m)), nam.wait("Connected to Hoang", since=m) or "không thấy")
+line = nam.wait("Connected to Hoang", since=m)
+check("4. /chat Hoang qua TLS (dòng kết nối có [TLSv1.3])", bool(line and "[TLSv1.3]" in line), line or "không thấy")
 mh = hoang.mark(); nam.cmd("xin chào | có dấu")
 line = hoang.wait("New message from Nam (1 unread)", since=mh)
 check("5. Tin đến người chưa mở chat -> đếm unread", bool(line), line or "không thấy")
@@ -150,8 +164,12 @@ m = nam.mark(); nam.cmd("/abc")
 check("13. Lệnh sai -> hướng dẫn ngắn", bool(nam.wait("Lệnh không hợp lệ", since=m, timeout=5)), nam.wait("Lệnh", since=m) or "không thấy")
 
 # 14. Dữ liệu rác qua TCP và UDP: không crash
-raw(hoang.port, b"GARBAGE\x00\xff" + b"A" * 400 + b"|")
+raw(hoang.port, b"GARBAGE\x00\xff" + b"A" * 400 + b"|")             # rác bên trong TLS
 raw(hoang.port, b"MSG|abc|hello")
+try:
+    raw(hoang.port, b"GARBAGE\x00\xff" * 50, close_after=0.3, tls=False)  # rác không TLS: bắt tay hỏng
+except OSError:
+    pass
 u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
 for pkt in (b"HELLO|x", b"HELLO|Evil|99999|online", b"HELLO|Evil|5000|busy", b"\xff\xfe\x00junk"):
     u.sendto(pkt, ("127.255.255.255", 9999))
@@ -221,7 +239,46 @@ except subprocess.TimeoutExpired:
     quit_ok = False
 check("22. /quit thoát sạch", quit_ok, f"mã thoát = {huy.p.returncode}")
 
-for p in (nam, hoang, huy):
+# ---------------- Bảo mật (docs/bao-mat-thiet-ke.md) ----------------
+# 23. Khác khóa: không thấy nhau qua HELLO (Evil đã chạy suốt từ đầu, hơn 1 phút)
+seen = hoang.wait("Evil is online", timeout=0.1) or evil.wait("is online", timeout=0.1)
+check("23. Instance khác khóa: không thấy ai, không ai thấy nó", not seen and evil.alive(), seen or "không thấy nhau")
+
+# 24. Dòng nhắc cho người sai khóa
+line = evil.wait("Chưa thấy ai online", timeout=1)
+check("24. Sai khóa -> sau 15 s có dòng nhắc kiểm tra khóa", bool(line), line or "không thấy")
+
+# 25. Giả danh bằng TCP chữ thường (không TLS): bị bắt tay TLS chặn
+mh = hoang.mark()
+try:
+    raw(hoang.port, b"HI|Quan|MSG|5|hello", close_after=0.5, tls=False)
+except OSError:
+    pass
+leaked = hoang.wait("Quan", since=mh, timeout=1)
+check("25. 'HI|Quan|' không TLS -> bị từ chối", not leaked and hoang.alive(), leaked or "không hiện gì")
+
+# 26. Giả danh qua TLS nhưng sai khóa: bắt tay thất bại
+mh = hoang.mark()
+secure.enable(bytes.fromhex(WRONG_KEY))
+try:
+    raw(hoang.port, b"HI|Quan|MSG|5|hello", close_after=0.5)
+    rejected = False
+except OSError as e:
+    rejected = True
+    why = f"{type(e).__name__}: {e}"
+finally:
+    secure.enable(bytes.fromhex(KEY))
+leaked = hoang.wait("Quan", since=mh, timeout=1)
+check("26. TLS sai khóa -> bắt tay thất bại", rejected and not leaked, why if rejected else "bắt tay lại thành công")
+
+# 27. Khóa hỏng -> chương trình dừng, không tự chạy không mã hóa
+r = subprocess.run([sys.executable, "-B", os.path.join(REPO, "src", "lanchat.py"), "--name", "X", "--port", "5105",
+                    "--broadcast", "127.255.255.255"], cwd=SCR, input="", capture_output=True, text=True,
+                   encoding="utf-8", env=dict(ENV, LANCHAT_KEY="zz"), timeout=20)
+check("27. Khóa sai định dạng -> dừng, mã 1", r.returncode == 1 and "Không bật được bảo mật" in r.stdout,
+      r.stdout.strip().splitlines()[-1] if r.stdout.strip() else f"mã {r.returncode}")
+
+for p in (nam, hoang, huy, evil):
     if p.alive():
         p.p.kill()
 
@@ -234,7 +291,7 @@ time.sleep(0.5)   # chờ tiến trình con nhả file trước khi xóa
 if passed == len(results):
     shutil.rmtree(SCR, ignore_errors=True)
 else:   # giữ lại log để xem vì sao fail
-    for p in (nam, hoang, huy):
+    for p in (nam, hoang, huy, evil):
         with open(os.path.join(SCR, f"log_{p.name}.txt"), "w", encoding="utf-8") as f:
             f.write("\n".join(p.lines))
     print(f"Log giữ lại ở: {SCR}")

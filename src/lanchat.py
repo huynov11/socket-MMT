@@ -18,8 +18,10 @@ Bảng lệnh -> hàm (CONTRACT §5):
 """
 import argparse
 import sys
+import threading
 
 import discovery
+import secure
 import state
 import ui
 
@@ -114,11 +116,44 @@ def handle(line: str) -> bool:
 
 def parse_args():
     ap = argparse.ArgumentParser(description="LAN Chat & File Sharing")
-    ap.add_argument("--name", required=True, help="tên hiển thị (1-32 ký tự, không chứa |)")
+    ap.add_argument("--name", help="tên hiển thị (1-32 ký tự, không chứa |)")
     ap.add_argument("--port", type=int, default=state.DEFAULT_TCP_PORT, help="TCP port để nghe chat/file")
     ap.add_argument("--broadcast", default=discovery.DEFAULT_BROADCAST,
                     help="địa chỉ broadcast (offline/test 1 máy: 127.255.255.255)")
-    return ap.parse_args()
+    ap.add_argument("--gen-key", action="store_true", help="tạo file khóa nhóm lanchat.key rồi thoát")
+    ap.add_argument("--insecure", action="store_true", help="chạy KHÔNG mã hóa (chỉ để chụp Wireshark)")
+    a = ap.parse_args()
+    if not a.gen_key and not a.name:
+        ap.error("cần --name")
+    return a
+
+
+NO_KEY = """[!] Không tìm thấy khóa nhóm (file lanchat.key ở thư mục gốc repo, hoặc biến môi trường LANCHAT_KEY).
+    Một máy chạy:  python src/lanchat.py --gen-key
+    rồi chép file lanchat.key sang thư mục gốc repo trên mọi máy trong nhóm."""
+
+
+def setup_security(insecure):
+    """Nạp khóa nhóm và bật TLS-PSK + ký HELLO. Thiếu khóa thì dừng, không tự chạy không mã hóa."""
+    if insecure:
+        ui.out("[!] Chạy KHÔNG mã hóa (--insecure): ai cùng mạng cũng đọc được tin nhắn và file.")
+        return
+    try:
+        key = secure.load_key()
+        if key is None:
+            fail(NO_KEY)
+        secure.enable(key)
+    except (ValueError, RuntimeError) as e:
+        fail(f"[!] Không bật được bảo mật: {e}")
+
+
+def warn_if_alone():
+    # Sai khóa hoặc lệch giờ thì gói HELLO bị bỏ im lặng -> chỉ thấy "không có ai", nên nhắc nguyên nhân.
+    with state.lock:
+        alone = not state.peers
+    if alone:
+        ui.out("[*] Chưa thấy ai online sau 15 giây: kiểm tra các máy dùng cùng file lanchat.key, "
+               "giờ hệ thống và tường lửa.")
 
 
 def fail(msg):
@@ -128,6 +163,16 @@ def fail(msg):
 
 def main():
     a = parse_args()
+    if a.gen_key:
+        try:
+            path = secure.gen_key()
+        except FileExistsError:
+            fail(f"[!] Đã có {secure.KEY_FILE}. Muốn tạo khóa mới thì xóa file đó trước "
+                 "(cả nhóm sẽ phải chép lại khóa mới).")
+        ui.out(f"[*] Đã tạo {path}. Chép file này sang thư mục gốc repo trên mọi máy trong nhóm "
+               "(không đưa lên Git).")
+        return
+    setup_security(a.insecure)
     name = a.name.strip()
     if not discovery.valid_name(name):
         fail("[!] Tên phải dài 1-32 ký tự và không chứa | hoặc xuống dòng.")
@@ -146,6 +191,9 @@ def main():
         ui.out("[!] Chưa có chat.start_server() của B: tạm chỉ chạy discovery + giao diện.")
     discovery.start_discovery(a.broadcast)
     ui.out(f"[*] Broadcasting presence on UDP port {state.UDP_PORT}")
+    hint = threading.Timer(15, warn_if_alone)
+    hint.daemon = True                                    # không giữ chương trình lại khi /quit
+    hint.start()
     ui.out("[*] Gõ /help để xem lệnh.")
 
     with ui.console():                                   # CONTRACT §5: bọc vòng lặp trong patch_stdout()

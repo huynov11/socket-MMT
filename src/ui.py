@@ -28,6 +28,12 @@ def out(text: str) -> None:
         print(text, flush=True)
 
 
+def clean(text: str) -> str:
+    """Thay ký tự điều khiển (xuống dòng, ESC...) bằng '?' trong chữ do người khác gửi tới,
+    để họ không in được dòng giả như '[*] ...' lên màn hình mình."""
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
 def read_line() -> str:
     """Chờ người dùng nhập 1 dòng. Ctrl+C hoặc Ctrl+D/EOF được coi như gõ /quit."""
     global _session
