@@ -3,7 +3,7 @@
 Tài liệu này quy định những chỗ mà code của người này chạm vào code của người khác: protocol, dữ liệu dùng chung, chữ ký hàm và quy ước. Những gì nằm **bên trong** phần của mỗi người thì người đó tự quyết.
 Muốn sửa bất kỳ mục nào ở đây thì **cả nhóm phải đồng ý**.
 
-Phân công (theo `work.md`): **A**: discovery + UI · **B**: chat TCP · **C**: truyền file + kiểm thử.
+Phân công (theo `work.md`): **Hoàng**: discovery + UI · **Huy**: chat TCP · **Nam**: truyền file + kiểm thử.
 
 ---
 
@@ -13,18 +13,19 @@ Phân công (theo `work.md`): **A**: discovery + UI · **B**: chat TCP · **C**:
 LAN-Chat/
 ├── README.md · requirements.txt · .gitignore   ← chỉ 3 file này ở gốc
 ├── src/                    ← toàn bộ code, để phẳng (không thư mục con, không __init__.py)
-│   ├── lanchat.py          A  file chạy chính
+│   ├── lanchat.py          Hoàng  file chạy chính
 │   ├── state.py            cả nhóm  hằng số + dữ liệu dùng chung + lock
-│   ├── ui.py               A
-│   ├── discovery.py        A
-│   ├── protocol.py         B
-│   ├── chat.py             B
-│   ├── filetransfer.py     C
+│   ├── ui.py               Hoàng
+│   ├── discovery.py        Hoàng
+│   ├── protocol.py         Huy
+│   ├── chat.py             Huy
+│   ├── filetransfer.py     Nam
 │   └── test_*.py           test của từng người
 └── docs/
     ├── CONTRACT.md · work.md
-    ├── report/             báo cáo (A ghép)
-    └── wireshark/          ảnh chụp (C)
+    ├── LANLink_2.0_SCOPE.md   đề xuất GUI 2.0 (chưa chốt) · assets/ ảnh mockup
+    ├── report/             báo cáo (Hoàng ghép)
+    └── wireshark/          ảnh chụp (Nam)
 ```
 Luôn chạy lệnh từ **gốc repo**: `python src/lanchat.py ...`, `python src/test_protocol.py`. Thư mục `downloads/` được tạo ở gốc repo và không đẩy lên git.
 
@@ -76,7 +77,7 @@ Luôn chạy lệnh từ **gốc repo**: `python src/lanchat.py ...`, `python sr
 
 ---
 
-## 2. Protocol UDP – discovery (A)
+## 2. Protocol UDP – discovery (Hoàng)
 
 ```
 HELLO|<name>|<tcp_port>|<status>
@@ -100,7 +101,7 @@ Mã hóa UTF-8, gửi trong một datagram.
 
 ---
 
-## 3. Protocol TCP – chat & file (B định nghĩa, C dùng)
+## 3. Protocol TCP – chat & file (Huy định nghĩa, Nam dùng)
 
 - Mỗi trường header kết thúc bằng `|`.
 - `length` và `size` tính theo **byte**, không tính theo số ký tự. Ví dụ `"chào"` có 4 ký tự nhưng là 5 byte UTF-8.
@@ -139,13 +140,13 @@ Toàn bộ dữ liệu dùng chung được bảo vệ bằng **một lock duy n
 
 | Biến | Kiểu | Ai được ghi |
 |---|---|---|
-| `me` | `{"name": str, "port": int, "status": str}` | A |
-| `peers` | `name → {"ip": str, "port": int, "status": str, "last_seen": float}` | A |
-| `last_list` | `list[str]`: danh sách tên theo đúng thứ tự của lần `/list` gần nhất | A |
-| `chats` | `name → socket`: các kết nối chat đang mở | B |
-| `history` | `name → list[str]`: các dòng đã định dạng, ví dụ `[Minh] hi` | B |
-| `unread` | `name → int` | B |
-| `current` | `str` hoặc `None`: người đang chat | B |
+| `me` | `{"name": str, "port": int, "status": str}` | Hoàng |
+| `peers` | `name → {"ip": str, "port": int, "status": str, "last_seen": float}` | Hoàng |
+| `last_list` | `list[str]`: danh sách tên theo đúng thứ tự của lần `/list` gần nhất | Hoàng |
+| `chats` | `name → socket`: các kết nối chat đang mở | Huy |
+| `history` | `name → list[str]`: các dòng đã định dạng, ví dụ `[Minh] hi` | Huy |
+| `unread` | `name → int` | Huy |
+| `current` | `str` hoặc `None`: người đang chat | Huy |
 
 **Quy tắc**
 1. Đọc hoặc ghi bất kỳ biến nào ở trên đều phải nằm trong `with state.lock:`.
@@ -156,7 +157,7 @@ Toàn bộ dữ liệu dùng chung được bảo vệ bằng **một lock duy n
 
 ## 5. Chữ ký hàm giữa các người
 
-### `ui.py` (A)
+### `ui.py` (Hoàng)
 | Hàm | Mô tả |
 |---|---|
 | `out(text: str) -> None` | An toàn khi nhiều thread cùng gọi. In một dòng phía trên dòng đang gõ. **Mọi thông báo của cả nhóm đều phải đi qua hàm này**, không ai được tự gọi `print` |
@@ -164,7 +165,7 @@ Toàn bộ dữ liệu dùng chung được bảo vệ bằng **một lock duy n
 
 Hàm `main` bọc toàn bộ vòng lặp nhập lệnh trong `with patch_stdout():`.
 
-### `discovery.py` (A)
+### `discovery.py` (Hoàng)
 | Hàm | Mô tả |
 |---|---|
 | `start_discovery() -> None` | Khởi động 3 thread daemon: broadcaster, listener, quét timeout |
@@ -172,7 +173,7 @@ Hàm `main` bọc toàn bộ vòng lặp nhập lệnh trong `with patch_stdout(
 | `get_peer(key: str) -> dict \| None` | `key` là tên hoặc số thứ tự (theo `last_list`). Trả về **bản copy** `{"name", "ip", "port", "status"}`, không tìm thấy thì trả `None` |
 | `set_status(status: str) -> None` | Đổi trạng thái của mình và broadcast ngay |
 
-### `protocol.py` (B)
+### `protocol.py` (Huy)
 | Hàm | Mô tả |
 |---|---|
 | `class ProtocolError(Exception)` | Báo dữ liệu nhận được sai định dạng |
@@ -182,7 +183,7 @@ Hàm `main` bọc toàn bộ vòng lặp nhập lệnh trong `with patch_stdout(
 | `send_hi(sock, name)` / `send_msg(sock, text)` / `send_bye(sock)` | Đóng gói frame và gửi bằng `sendall` |
 | `read_chat_frame(sock) -> tuple` | Trả về `("MSG", text)` hoặc `("BYE", None)` |
 
-### `chat.py` (B)
+### `chat.py` (Huy)
 | Hàm | Mô tả |
 |---|---|
 | `start_server(port) -> None` | Chạy thread acceptor. Mỗi lần `accept()` xong thì **giao ngay** socket cho một thread worker. Acceptor **không** tự đọc dữ liệu |
@@ -201,11 +202,11 @@ Hàm `main` bọc toàn bộ vòng lặp nhập lệnh trong `with patch_stdout(
 
 **Unread:** tin từ người không phải `current` thì lưu vào `history`, tăng `unread` và in `[*] New message from <name> (<n> unread)`. Khi `/chat` chuyển sang người đó thì in lại các tin chưa đọc và đặt `unread` về 0.
 
-### `filetransfer.py` (C)
+### `filetransfer.py` (Nam)
 | Hàm | Mô tả |
 |---|---|
 | `send_file(path) -> None` | Kiểm tra file tồn tại **ngay lúc gọi**, lỗi thì báo bằng `out`. Lấy người nhận từ `chat.get_current()` **tại thời điểm gõ lệnh**, sau đó chạy thread gửi |
-| `handle_incoming_file(sock, addr) -> None` | B gọi hàm này sau khi đã đọc trường `FILE`. Hàm đọc tiếp các trường còn lại rồi nhận nội dung file |
+| `handle_incoming_file(sock, addr) -> None` | Huy gọi hàm này sau khi đã đọc trường `FILE`. Hàm đọc tiếp các trường còn lại rồi nhận nội dung file |
 
 **Quy tắc nhận file**
 - Ghi vào `downloads/<tên>.part`, nhận đủ `size` byte rồi mới đổi tên thành tên thật.
@@ -213,7 +214,7 @@ Hàm `main` bọc toàn bộ vòng lặp nhập lệnh trong `with patch_stdout(
 - Lỗi giữa chừng thì xóa file `.part` và báo `[!]`.
 - File rỗng (`size = 0`) vẫn phải nhận được bình thường.
 
-### `lanchat.py` (A)
+### `lanchat.py` (Hoàng)
 Đọc tham số dòng lệnh, khởi động discovery và server, chạy vòng lặp đọc lệnh rồi gọi hàm tương ứng:
 
 | Lệnh | Gọi tới |
@@ -259,13 +260,13 @@ Hàm `main` bọc toàn bộ vòng lặp nhập lệnh trong `with patch_stdout(
 
 | Thread | Chờ gì | Người phụ trách |
 |---|---|---|
-| Main | bàn phím | A |
-| UDP broadcaster | hẹn giờ 3 s | A |
-| UDP listener | gói UDP | A |
-| Quét timeout | hẹn giờ | A |
-| TCP acceptor | kết nối mới | B |
-| Worker / receiver (mỗi kết nối một thread) | socket của peer | B (chat), C (file) |
-| File sender (mỗi lần gửi một thread) | — | C |
+| Main | bàn phím | Hoàng |
+| UDP broadcaster | hẹn giờ 3 s | Hoàng |
+| UDP listener | gói UDP | Hoàng |
+| Quét timeout | hẹn giờ | Hoàng |
+| TCP acceptor | kết nối mới | Huy |
+| Worker / receiver (mỗi kết nối một thread) | socket của peer | Huy (chat), Nam (file) |
+| File sender (mỗi lần gửi một thread) | — | Nam |
 
 ---
 
@@ -273,13 +274,13 @@ Hàm `main` bọc toàn bộ vòng lặp nhập lệnh trong `with patch_stdout(
 
 | Mục trong đề | Người |
 |---|---|
-| 3.1 Peer discovery, 3.2 Online status | A |
-| 4.1 Lệnh, 4.3 Gõ phím khi có tin đến | A |
-| 3.3 Chat, 5.2 Framing | B |
-| 3.4 File transfer | C |
+| 3.1 Peer discovery, 3.2 Online status | Hoàng |
+| 4.1 Lệnh, 4.3 Gõ phím khi có tin đến | Hoàng |
+| 3.3 Chat, 5.2 Framing | Huy |
+| 3.4 File transfer | Nam |
 | 5.3 Xử lý lỗi | mỗi người phần của mình |
-| Wireshark, README, checklist kiểm thử | C |
-| Báo cáo | mỗi người viết phần của mình, **A ghép** thành bản cuối |
+| Wireshark, README, checklist kiểm thử | Nam |
+| Báo cáo | mỗi người viết phần của mình, **Hoàng ghép** thành bản cuối |
 
 ---
 
