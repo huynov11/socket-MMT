@@ -12,3 +12,8 @@ CLAUDE.md
 _stubs/
 data/
 *.key
+
+# Markdown: chỉ đưa lên README.md và docs/work.md
+*.md
+!/README.md
+!/docs/work.md
