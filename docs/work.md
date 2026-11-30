@@ -1,109 +1,108 @@
-# Phân công – LAN Chat & File Sharing
+# Phân công – LANLink 2.0
 
-Nhóm chia việc như sau: **Hoàng làm tìm người và giao diện, Huy làm chat TCP, Nam làm truyền file và kiểm thử**. Mỗi người có một phần chạy thử được riêng, khối lượng tương đối đều.
+Nhóm chia việc theo mảng của từng người từ bản CLI 1.0: **Hoàng phụ trách UDP, Huy phụ trách TCP và protocol, Nam phụ trách gửi file và bảo mật**. Các phần mới của bản 2.0 được chia tiếp theo ba mảng này.
 
-> Chi tiết protocol, chữ ký hàm, lock và quy ước lỗi: xem **[CONTRACT.md](CONTRACT.md)**. File này chỉ ghi ai làm gì và khi nào thì coi là xong.
+**Phụ trách** nghĩa là hiểu phần code đó, sửa lỗi, chạy test, review PR liên quan và trả lời câu hỏi về phần đó khi demo. Bảng này không ghi ai đã viết từng dòng code; thông tin đó xem trong lịch sử Git.
 
-| Người | File phụ trách |
-| --- | --- |
-| Hoàng | `discovery.py`, `ui.py`, `lanchat.py` |
-| Huy | `protocol.py`, `chat.py` |
-| Nam | `filetransfer.py`, README, checklist kiểm thử |
-| Cả nhóm | `state.py` (chỉ sửa khi cả nhóm đồng ý) |
+## 1. Tổng quan
 
----
-
-## Hoàng: Tìm người + giao diện
-
-| **Việc phải làm** | **Cụ thể phải viết gì?** | **Khi nào coi là xong?** |
-| --- | --- | --- |
-| Gửi thông báo hiện diện | Cứ 3 giây gửi UDP `HELLO\|name\|tcp_port\|status` đến cổng 9999. Khi `/status` đổi thì gửi ngay. | Cửa sổ nghe UDP nhận được thông báo đều đặn. Đổi trạng thái thì máy khác thấy ngay. |
-| Nhận thông báo từ người khác | Kiểm tra gói: đủ 4 trường, port hợp lệ, status hợp lệ; gói sai thì bỏ qua. Lấy IP từ `recvfrom`, lưu vào `peers` và cập nhật `last_seen`. Bỏ qua gói của chính mình. Nếu cùng tên khác port thì báo tên trùng. | Mở hai chương trình thì thấy tên nhau. Gửi gói rác bằng `nc -u` thì chương trình không crash. |
-| Phát hiện offline | Thread kiểm tra người nào quá 10 giây không gửi thông báo thì xóa khỏi `peers` và báo offline. | Tắt một chương trình, bên còn lại tự phát hiện. |
-| `/list`, `/status` | `list_peers()` in danh sách và cập nhật `last_list`. `get_peer(key)` nhận tên hoặc số thứ tự. `set_status()` đổi trạng thái của mình. | `/chat 2` kết nối đúng người số 2 trong lần `/list` gần nhất. |
-| Giao diện console | Dùng `prompt_toolkit`: `read_line()` gọi `PromptSession().prompt("> ")`, vòng lặp chính bọc trong `patch_stdout()`, `out(text)` có lock để nhiều thread in không vỡ dòng. | Đang gõ dở vẫn nhận tin và gõ tiếp được. Gõ tiếng Việt bằng Unikey không bị loạn chữ. |
-| Nhận diện lệnh | Đọc dòng người dùng nhập, chuyển lệnh tới hàm theo bảng lệnh ở CONTRACT §5. Làm `/help`. `/quit` gọi `chat.close_all()` rồi thoát. Ctrl+C hoặc EOF xử lý như `/quit`. | Các lệnh gọi đúng chức năng. Lệnh sai thì hiện hướng dẫn ngắn. |
-| Báo cáo | Viết phần discovery, UI và thread model. Ghép phần của Huy và Nam thành báo cáo cuối (5–10 trang). | Có bản báo cáo hoàn chỉnh. |
-
-**Sản phẩm Hoàng bàn giao:** `out`, `read_line`, `list_peers`, `get_peer`, `set_status`, vòng lặp lệnh và báo cáo đã ghép.
-
----
-
-## Huy: Kết nối TCP + nhắn tin
-
-| **Việc phải làm** | **Cụ thể phải viết gì?** | **Khi nào coi là xong?** |
-| --- | --- | --- |
-| Hàm đọc TCP dùng chung (`protocol.py`) | Viết `recv_exact`, `read_until_bar`, `read_size`, `ProtocolError`, `send_hi`, `send_msg`, `send_bye`, `read_chat_frame`. Kiểm tra giới hạn `MAX_FIELD` và `MAX_MSG`. **Bàn giao trong 1–2 ngày đầu** vì Nam cần dùng. | Dữ liệu gửi thành nhiều đợt nhỏ vẫn đọc đúng. Header sai thì ném `ProtocolError`, không crash. |
-| Đón kết nối đến | Acceptor `accept()` xong giao socket **ngay** cho một thread worker. Worker đọc trường đầu: `HI\|<name>\|` thì vào chat, `FILE` thì gọi `filetransfer.handle_incoming_file(sock, addr)`, giá trị khác thì đóng kết nối. | Nhận được nhiều kết nối mà không bị đứng chờ một người. Một kết nối im lặng (mở bằng `nc`) không làm treo server. |
-| `/chat <name\|number>` | Lấy IP và port qua `discovery.get_peer(key)`. Kết nối bằng `create_connection(timeout=3)`, gửi `HI`, cập nhật `current`. | Chọn bằng tên hoặc số đều kết nối đúng người. Người đã offline thì báo `[!]`, không crash. |
-| Gửi và nhận tin | Đóng gói `MSG\|length\|text`, trong đó length tính theo byte UTF-8. Phía nhận đọc đủ nội dung rồi gọi `out()`. | Hai máy nhắn qua lại được, kể cả tiếng Việt và tin có chứa ký tự `\|`. |
-| Lịch sử và unread | Tin từ người không phải `current` thì lưu vào `history` và tăng `unread`. Khi chuyển sang người đó thì hiện lại tin chưa đọc. Mọi truy cập dữ liệu đều trong `state.lock`, không gọi `send` hay `out` khi đang giữ lock. | Ba instance chat chéo, không mất tin và đếm đúng unread. |
-| Ngắt và lỗi kết nối | Làm `/leave` (gửi `BYE`) và `close_all()` cho `/quit`. Xử lý peer crash. Nếu có kết nối trùng thì **giữ kết nối do người có tên nhỏ hơn mở**. | App không crash. Hai bên `/chat` nhau cùng lúc thì chỉ còn đúng 1 kết nối và vẫn chat được. |
-
-**Sản phẩm Huy bàn giao:** `protocol.py` (bàn giao sớm) và `chat.py` gồm `start_server`, `open_chat`, `send_text`, `leave`, `close_all`, `get_current`.
-
----
-
-## Nam: Gửi/nhận file + kiểm thử tích hợp
-
-| **Việc phải làm** | **Cụ thể phải viết gì?** | **Khi nào coi là xong?** |
-| --- | --- | --- |
-| `/send <file>` | Kiểm tra đường dẫn ngay khi gõ lệnh. Lấy người nhận bằng `chat.get_current()` **tại lúc gõ lệnh**, sau đó khởi chạy thread gửi file. | File không tồn tại thì báo lỗi. File hợp lệ thì bắt đầu gửi. Đổi người chat giữa chừng thì file vẫn đến đúng người ban đầu. |
-| Gửi file | Mở kết nối TCP riêng, gửi header `FILE\|sender\|filename\|size\|`, rồi gửi nội dung theo từng khối 64 KB. | Gửi file lớn mà chat vẫn hoạt động bình thường. |
-| Nhận file | Viết `handle_incoming_file(sock, addr)` để Huy gọi. Dùng `read_size` đọc kích thước. Tên file đi qua `basename`. Ghi vào `downloads/<tên>.part`, nhận đủ thì đổi tên. Trùng tên thì lưu thành `tên (1).ext`. | File nhận có cùng SHA-256 với file gốc. Header có tên file `../x` không ghi được ra ngoài `downloads/`. |
-| Hiển thị tiến độ | Tính phần trăm từ số byte đã gửi hoặc đã nhận, cứ mỗi 10% in một dòng qua `out()` theo mẫu `[*] Sending ... 40%`. | Cả hai phía thấy tiến độ và thông báo hoàn thành. |
-| Xử lý lỗi file | Hỗ trợ file rỗng. Mất kết nối giữa chừng thì xóa file `.part` và báo `[!]`. | Thử từng trường hợp đều xử lý đúng. |
-| Test tích hợp và Wireshark | Viết checklist test chéo, có các ca: header sai (dùng `nc` gửi rác), tên file `../x`, hai bên `/chat` cùng lúc, tắt đột ngột khi đang chat hoặc đang gửi file. Bắt gói UDP broadcast và TCP three-way handshake bằng Wireshark. Viết README. Viết phần protocol và file cho báo cáo. | Có kết quả test, ảnh Wireshark kèm giải thích, và README hướng dẫn chạy. |
-
-**Sản phẩm Nam bàn giao:** `filetransfer.py`, checklist kiểm thử, ảnh Wireshark, README và phần báo cáo về protocol và file.
-
----
-
-## Các điểm đã chốt
-
-Các điểm dưới đây đã chốt trong **[CONTRACT.md](CONTRACT.md)**. Muốn sửa thì cả nhóm phải đồng ý.
-
-| Nội dung | Mục |
-| --- | --- |
-| Cấu trúc thư mục, sơ đồ import, quy tắc import | §0 |
-| Hằng số, quy tắc đặt tên, trạng thái | §1 |
-| Protocol UDP (`HELLO`) | §2 |
-| Protocol TCP (`HI`, `MSG`, `BYE`, `FILE`) và quy tắc kiểm tra header | §3 |
-| Dữ liệu dùng chung trong `state.py` và lock | §4 |
-| Chữ ký hàm của từng người, bảng lệnh → hàm | §5 |
-| Quy ước lỗi và mẫu câu hiển thị | §6 |
-
----
-
-## Tiến độ (cập nhật 28/11/2026)
-
-| Người | Trạng thái | Nhánh | Ghi chú |
+| Người | Mảng chính | Code (`src/`) | Test (`src/`) |
 | --- | --- | --- | --- |
-| Cả nhóm | `state.py` **xong** | `main` (PR #3) | Đủ hằng số và 7 biến theo CONTRACT §1, §4 |
-| Hoàng | **Xong phần code**, đã gộp | `main` (PR #5) | `discovery.py`, `ui.py`, `lanchat.py`, `test_discovery.py` (35 kiểm tra đạt). `lanchat.py` tự bỏ qua lệnh của Huy/Nam khi chưa có hàm, nên chạy thử được ngay |
-| Huy | `protocol.py` **xong**, đã gộp. `chat.py`, `test_protocol.py`, `test_chat.py` **xong, chưa gộp** | `main` (PR #4), `b-dev-chat` | Test đạt. Đã chạy thử 2 `lanchat.py` thật + `filetransfer.py` của Nam: chat 2 chiều, unread, gửi file (SHA-256 khớp), `/quit` |
-| Nam | `filetransfer.py` + `test_filetransfer.py` **đã viết**, **chưa gộp** | `c-dev` (chưa mở PR) | Cần sửa trước khi gộp, xem bên dưới |
-
-**Nam cần sửa trước khi mở PR**
-- Hằng số `CHUNK`, `DOWNLOAD_DIR`, `MAX_FIELD` đang khai báo lại trong file → dùng `state.CHUNK`, `state.DOWNLOAD_DIR`, `state.MAX_FIELD` (CONTRACT §0 quy tắc 2; `state.py` đã có).
-- `from ui import out`, `from protocol import ...` → đổi thành `import ui, protocol` rồi gọi `ui.out(...)` (CONTRACT §0 quy tắc 1).
-
-**Ghép Huy + Nam:** worker của Huy bắt lỗi từ `handle_incoming_file` và đóng socket, nên Nam giữ nguyên cách ném lại exception như hiện tại.
-
-**Việc còn lại**
-1. Huy: mở PR `b-dev-chat` → `main`.
-2. Nam: sửa 2 điểm trên, mở PR `c-dev` → `main`. Hai PR không đụng file của nhau nên gộp theo thứ tự nào cũng được.
-3. Chạy thử trên 2 máy thật trong cùng Wi-Fi (mới thử trên 1 máy).
-4. Chưa bắt đầu: ảnh Wireshark, README đầy đủ, checklist test chéo, báo cáo.
+| **Hoàng** | UDP: tìm người, trạng thái, âm thanh cuộc gọi. Thêm: khởi động app, đăng nhập, cài đặt, giao diện chung | `discovery.py`, `voice.py`, `auth.py`, `gui_app.py`, `gui_login.py`, `gui_call.py`, `gui_settings.py`, `gui_theme.py`, `gui_widgets.py` | `test_discovery.py`, `test_voice.py` |
+| **Huy** | Protocol và TCP: đóng khung, kết nối, chat. Thêm: lưu dữ liệu, cửa sổ chính, Monitor, Inspector | `protocol.py`, `chat.py`, `events.py`, `storage.py`, `monitor.py`, `inspector.py`, `gui_main.py`, `gui_monitor.py`, `gui_inspector.py` | `test_protocol.py`, `test_chat.py`, `test_storage.py`, `test_monitor.py` |
+| **Nam** | Gửi file và bảo mật | `filetransfer.py`, `gui_transfer.py`, `secure.py` | `test_filetransfer.py`, `test_secure.py`, `test_security.py` |
+| **Cả nhóm** | Phần dùng chung | `state.py` | `test_gui.py`, `test_e2e.py` |
 
 ---
 
-## Thứ tự làm
+## 2. Hoàng: UDP, khởi động app và giao diện chung
 
-1. Cả nhóm đọc [CONTRACT.md](CONTRACT.md) và cùng tạo `state.py`.
-2. Ba người làm song song:
-   - Hoàng đưa ngay bản `out()` đơn giản để Huy và Nam dùng được;
-   - Huy làm xong `protocol.py` trước;
-   - Nam viết phần gửi/nhận file theo chữ ký hàm đã chốt.
-3. **Ghép code ngay khi gửi được 1 tin chat**, sau đó mới hoàn thiện unread, tiến độ và các tình huống lỗi.
-4. Test chéo (Hoàng test phần Huy, Huy test phần Nam, Nam test phần Hoàng), chụp Wireshark, hoàn thiện báo cáo và tập demo trên 2 máy.
+| Phần | Phải đảm bảo | Cách kiểm tra |
+| --- | --- | --- |
+| Gửi thông báo hiện diện (`discovery.py`) | Broadcast `HELLO2` mỗi 3 giây qua cổng UDP 9999, riêng trên từng card mạng. Sau đó gửi thẳng tới các máy đã thấy, phòng khi broadcast bị mất một chiều. Đổi tên hoặc trạng thái thì gửi ngay. | `test_discovery.py`. Trên 2 máy thật, hai bên thấy nhau khi chạy không kèm `--broadcast`. |
+| Danh sách online (`discovery.py`) | Bỏ qua gói sai và gói của chính mình. Lấy IP từ `recvfrom`. Nếu một người có nhiều IP thì ưu tiên IP cùng LAN. | Gửi gói sai thì app không crash và danh sách không đổi. |
+| Phát hiện offline (`discovery.py`) | Xóa người dùng sau 10 giây không nhận được `HELLO2`; kiểm tra mỗi 0,2 giây. | Tắt app trên một máy: máy kia báo offline trong khoảng 10 giây. |
+| Gọi thoại (`voice.py`, `gui_call.py`) | Gọi, nhận, từ chối, báo bận. Đổ chuông tối đa 30 giây và có đếm ngược. Âm thanh PCM 16 kHz truyền qua UDP, có bộ đệm jitter. Micro tắt khi cuộc gọi kết thúc. | `test_voice.py`. Gọi thử cả 2 chiều giữa 2 máy, gồm một lần không bắt máy. |
+| Khởi động và tài khoản (`gui_app.py`, `auth.py`, `gui_login.py`) | Bật và tắt các dịch vụ đúng thứ tự. Báo lỗi nếu thiếu khóa nhóm. Tài khoản chỉ lưu trên máy; mật khẩu băm bằng scrypt. | `test_storage.py` (phần tài khoản), `test_gui.py` (đăng ký, đăng nhập, đăng xuất). |
+| Cài đặt và giao diện chung (`gui_settings.py`, `gui_theme.py`, `gui_widgets.py`) | Đổi tên, trạng thái, chủ đề, thông báo, thư mục nhận file và mật khẩu. Các trang dùng chung màu sắc và widget. | `test_gui.py`. Kiểm tra bằng mắt ở cả chế độ sáng và tối. |
+
+**Cho phần khác dùng:** `discovery.get_peer`, `list_peers`, `set_status`, `set_name`; các sự kiện `peer_online`, `peer_offline`, `peer_updated`, `call_state`.
+
+**Cần từ phần khác:** các hàm đóng gói và đọc gói UDP trong `protocol.py` (Huy); kết nối chat để báo hiệu cuộc gọi (Huy); hàm ký và kiểm tra `HELLO2` trong `secure.py` (Nam).
+
+---
+
+## 3. Huy: protocol, TCP, dữ liệu và cửa sổ chính
+
+| Phần | Phải đảm bảo | Cách kiểm tra |
+| --- | --- | --- |
+| Protocol (`protocol.py`) | Định dạng mọi gói TCP và UDP. Đọc đủ số byte dù dữ liệu TCP đến thành nhiều phần. Kiểm tra giới hạn độ dài; header sai thì báo `ProtocolError`. | `test_protocol.py`, gồm dữ liệu đến từng phần, tin tiếng Việt và tin có ký tự `\|`. |
+| Kết nối TCP (`chat.py`) | Nhận nhiều kết nối cùng lúc, mỗi kết nối một thread. Chuyển kết nối `HI2` sang chat và `FILE2` sang phần gửi file. Hai bên cùng mở kết nối thì giữ kết nối của bên có `user_id` nhỏ hơn. | `test_chat.py`, `test_e2e.py` (hai bên mở kết nối cùng lúc mà không mất tin). |
+| Chat (`chat.py`) | Chat với nhiều người cùng lúc. Bên nhận lưu tin rồi mới gửi `ACK2`; sau đó bên gửi hiện "Đã nhận". Đếm tin chưa đọc, gửi lại tin lỗi và không lưu trùng tin. | `test_chat.py`. Ba máy chat chéo: không mất tin và đếm đúng tin chưa đọc. |
+| Lưu dữ liệu và sự kiện (`storage.py`, `events.py`) | Lưu tài khoản, tin nhắn, lịch sử file, cuộc gọi và cài đặt bằng SQLite. Gửi sự kiện từ phần mạng lên giao diện. | `test_storage.py`. Mở lại app vẫn còn lịch sử. |
+| Cửa sổ chính và trang chat (`gui_main.py`) | Tin mới không làm mất nội dung đang gõ. Chỉ thread giao diện được cập nhật cửa sổ. Người kia offline thì khóa ô nhập. Đổi cuộc chat thì không còn nội dung cũ. | `test_gui.py`. Đang gõ bằng Unikey/EVKey mà có tin đến thì vẫn gõ tiếp được. |
+| Monitor và Inspector (`monitor.py`, `inspector.py`, `gui_monitor.py`, `gui_inspector.py`) | Đo RTT bằng `PING2`/`PONG2` qua kết nối chat. Hiện các gói app gửi và nhận; mặc định ẩn nội dung tin. | `test_monitor.py`, `test_gui.py`. |
+
+**Cho phần khác dùng:** các hàm `encode_*`, `read_*`, `parse_*` trong `protocol.py`; `chat.open_chat`, `get_conn`, `send_frame`; `storage.*`; `events.emit`, `subscribe`.
+
+**Cần từ phần khác:** IP và cổng của người nhận từ `discovery.py` (Hoàng); `secure.wrap_client` và `wrap_server` (Nam); `filetransfer.handle_incoming_file` (Nam).
+
+---
+
+## 4. Nam: gửi file và bảo mật
+
+| Phần | Phải đảm bảo | Cách kiểm tra |
+| --- | --- | --- |
+| Gửi file (`filetransfer.py`) | Mỗi file dùng một kết nối TCP và thread riêng, nên vẫn chat được khi đang gửi. Giới hạn 2 GB. Hủy được giữa chừng. | `test_filetransfer.py`. Gửi file trên 100 MB trong lúc chat. |
+| Nhận file (`filetransfer.py`) | Hỏi người nhận trước, chờ tối đa 30 giây. Ghi vào file `.part`, nhận đủ thì đổi tên; lỗi thì xóa. Trùng tên thì lưu thành `tên (1).ext`. Chặn tên file nguy hiểm như `../x`. | So sánh SHA-256 ở hai máy. Ngắt mạng khi đang gửi: không còn file `.part`. |
+| Giao diện gửi file (`gui_transfer.py`) | Hiện phần trăm, tốc độ, thời gian còn lại, lịch sử và ảnh xem trước. | `test_gui.py`. Gửi, từ chối và hủy file ở cả 2 chiều. |
+| Mã hóa TCP (`secure.py`) | Chat và file dùng TLS 1.3 với khóa chung của nhóm. Không tự chuyển sang chế độ không mã hóa khi gặp lỗi. | `test_secure.py`. Máy dùng sai khóa không kết nối được. |
+| Xác thực gói tìm người (`secure.py`) | Ký `HELLO2` bằng HMAC-SHA256. Bỏ gói có chữ ký sai hoặc lệch giờ quá 30 giây. | `test_secure.py`. Hai máy khác khóa không thấy nhau. |
+| Chống quá tải và test bảo mật (`test_security.py`) | Giới hạn kết nối chưa xác thực từ mỗi IP. Phần giới hạn này nằm trong `chat.py`, nên khi sửa cần Huy review. | `test_security.py`. |
+
+**Cho phần khác dùng:** `filetransfer.send_file`, `handle_incoming_file`, `answer_offer`, `cancel`; `secure.wrap_client`, `wrap_server`, `sign_hello`, `verify_hello`.
+
+**Cần từ phần khác:** các hàm xử lý gói file trong `protocol.py` và việc chuyển kết nối `FILE2` trong `chat.py` (Huy); IP và cổng của người nhận từ `discovery.py` (Hoàng).
+
+**Giới hạn cần nêu khi demo:** âm thanh cuộc gọi chưa được mã hóa. Cả nhóm dùng chung một khóa, nên người có khóa có thể giả làm thành viên khác.
+
+---
+
+## 5. Phụ trách theo tiêu chí chấm điểm
+
+| Tiêu chí | Điểm | Phụ trách chính | Phối hợp |
+| --- | --- | --- | --- |
+| Tìm người qua UDP, danh sách online, trạng thái | 15 | Hoàng | Huy (hiển thị danh sách) |
+| Chat TCP | 20 | Huy | Nam (TLS) |
+| Gửi file, có tiến độ, lưu đúng | 15 | Nam | Huy (protocol) |
+| Giao diện | 15 | Huy (cửa sổ chính, chat), Hoàng (các phần ở mục 2) | Nam (gửi file) |
+| Thiết kế protocol và đóng khung | 10 | Huy | Hoàng (gói UDP), Nam (gói file) |
+| Xử lý lỗi và độ ổn định | 10 | Mỗi người trong phần của mình | Cả nhóm test chéo |
+| Báo cáo | 10 | Hoàng ghép bản cuối | Huy và Nam viết, kiểm tra phần của mình |
+| Demo và chất lượng code | 5 | Cả nhóm | |
+
+---
+
+## 6. Việc còn lại trước khi nộp
+
+| Việc | Người làm | Xong khi |
+| --- | --- | --- |
+| Đưa nhánh `docs/bao-cao` vào `main` | Hoàng; Huy review `gui_main.py` | `main` có thông báo khi có người online hoặc offline (yêu cầu 3.1 của đề), báo cáo và ảnh Wireshark. |
+| Cập nhật báo cáo theo bản mới nhất | Hoàng ghép; Huy và Nam kiểm tra phần của mình | Nội dung khớp với app, bảng phân công khớp với file này và báo cáo dài 5–10 trang. |
+| Kiểm tra lại ảnh Wireshark | Hoàng (UDP broadcast), Huy (TCP three-way handshake) | Mỗi ảnh đúng nội dung và có giải thích ngắn. |
+| Test trên 2 máy thật | Cả nhóm | Đạt các mục "Cách kiểm tra" cho 2 máy: thấy nhau, chat, gửi file và gọi thoại cả 2 chiều, báo offline. |
+| Test trên 3 máy thật | Cả nhóm | Cả 3 máy thấy nhau và chat chéo được; người đang gọi sẽ báo bận khi có cuộc gọi khác. |
+| Chuẩn bị mạng để demo | Hoàng | Đã test trước trên router hoặc hotspot sẽ dùng và có một mạng dự phòng. |
+| Tập demo 10 phút | Cả nhóm | Demo trên ít nhất 2 máy; mỗi người trình bày được phần của mình. |
+
+**Test chéo:** Hoàng test phần của Huy, Huy test phần của Nam, Nam test phần của Hoàng.
+
+---
+
+## 7. Quy tắc làm việc
+
+1. Không push thẳng lên `main`. Mỗi thay đổi làm trên nhánh riêng và mở PR.
+2. Người phụ trách file nào thì review thay đổi ở file đó. Khi sửa `state.py`, định dạng gói tin hoặc hàm mà phần khác đang dùng, cần cả nhóm đồng ý.
+3. Trước khi mở PR, chạy đủ 11 file test theo hướng dẫn trong [README.md](../README.md#test).
+4. Không đưa `data/`, `lanlink.key` hoặc mật khẩu lên Git.
+5. Về file Markdown, chỉ đưa lên `README.md` và `docs/work.md`.
