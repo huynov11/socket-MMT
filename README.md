@@ -7,7 +7,7 @@ Python + socket TCP/UDP tự thiết kế protocol (V2), GUI PySide6.
 
 ## Cài và chạy
 
-Cần **Python 3.13 trở lên** (TLS-PSK).
+Cần **Python 3.13 trở lên** (TLS-PSK). Trên Windows nếu máy còn bản Python cũ, gõ `py` thay cho `python` trong các lệnh dưới (kiểm tra: `py --version`).
 
 ```
 pip install -r requirements.txt
@@ -64,6 +64,8 @@ python src/test_security.py      # 6 lỗ hổng đã tìm thấy phải bị ch
 
 ## Tài liệu
 
+- [docs/report/BAO_CAO.docx](docs/report/BAO_CAO.docx) — **báo cáo nộp** (10 trang, có ảnh Wireshark); bản đọc trên web: [BAO_CAO.md](docs/report/BAO_CAO.md)
+- [docs/report/doi-chieu-yeu-cau.md](docs/report/doi-chieu-yeu-cau.md) — đối chiếu từng yêu cầu của đề với code
 - [docs/CONTRACT_V2.md](docs/CONTRACT_V2.md) — protocol V2, module, sự kiện, thread (luật để code theo)
 - [docs/LANLink_2.0_SCOPE.md](docs/LANLink_2.0_SCOPE.md) — phạm vi và thiết kế 2.0, mockup trong `docs/assets/`
 - [docs/bao-mat-thiet-ke-v2.md](docs/bao-mat-thiet-ke-v2.md) — lỗ hổng, thiết kế bảo mật, giới hạn
