@@ -1097,6 +1097,10 @@ class MainWindow(QMainWindow):
                 pass
         if kind in ("peer_online", "peer_offline", "peer_updated"):
             self.refresh_status()
+            if kind == "peer_online":
+                self._notify("Có người online", f"{data['peer']['name']} vừa online")
+            elif kind == "peer_offline":
+                self._notify("Có người offline", f"{gui_transfer.peer_name(data['peer_id'])} vừa offline")
         elif kind == "message_added":
             self._notify_message(data["msg"])
         elif kind == "file_offer":
