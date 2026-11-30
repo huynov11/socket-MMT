@@ -37,7 +37,7 @@ LanLink/
 │   ├── gui_monitor.py · gui_inspector.py · gui_settings.py · gui_call.py
 │   └── test_*.py
 ├── data/                 dữ liệu mỗi instance (lanlink.db, gui.ini, avatars/, downloads/) + khóa nhóm data/lanlink.key — gitignore
-└── docs/  CONTRACT.md (V1) · CONTRACT_V2.md · LANLink_2.0_SCOPE.md · assets/
+└── docs/  CONTRACT_V2.md · LANLink_2.0_SCOPE.md · assets/
 ```
 `lanchat.py` và `ui.py` của V1 **bị bỏ** trên nhánh `v2` (CLI nằm ở tag `v1.0-cli`).
 

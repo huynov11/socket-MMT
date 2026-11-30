@@ -7,6 +7,8 @@ Python + socket TCP/UDP tự thiết kế protocol (V2), GUI PySide6.
 
 ## Cài và chạy
 
+Cần **Python 3.13 trở lên** (TLS-PSK).
+
 ```
 pip install -r requirements.txt
 python src/gui_app.py --gen-key          # MỘT LẦN cho cả nhóm: tạo data/lanlink.key
@@ -65,4 +67,3 @@ python src/test_security.py      # 6 lỗ hổng đã tìm thấy phải bị ch
 - [docs/CONTRACT_V2.md](docs/CONTRACT_V2.md) — protocol V2, module, sự kiện, thread (luật để code theo)
 - [docs/LANLink_2.0_SCOPE.md](docs/LANLink_2.0_SCOPE.md) — phạm vi và thiết kế 2.0, mockup trong `docs/assets/`
 - [docs/bao-mat-thiet-ke-v2.md](docs/bao-mat-thiet-ke-v2.md) — lỗ hổng, thiết kế bảo mật, giới hạn
-- [docs/CONTRACT.md](docs/CONTRACT.md) — protocol V1 (bản CLI)
