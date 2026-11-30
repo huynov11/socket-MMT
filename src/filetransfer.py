@@ -19,6 +19,7 @@ import uuid
 
 import events
 import protocol
+import secure
 import state
 import storage
 
@@ -164,7 +165,8 @@ def _send_worker(t, peer, path):
     sock = None
     try:
         _set(t, "connecting")
-        sock = socket.create_connection((peer["ip"], peer["port"]), timeout=state.CONNECT_TIMEOUT)
+        sock = secure.wrap_client(socket.create_connection((peer["ip"], peer["port"]),   # bắt tay TLS trong
+                                                           timeout=state.CONNECT_TIMEOUT))  # hạn CONNECT_TIMEOUT
         with state.lock:
             t["sock"] = sock
         _check_cancel(t)

@@ -444,7 +444,8 @@ runpy.run_path("gui_app.py", run_name="__main__")
 r = subprocess.run([sys.executable, "-c", LAUNCH, tempfile.mkdtemp(prefix="lanlink-launch-")],
                    cwd=os.path.dirname(os.path.abspath(__file__)), capture_output=True, text=True,
                    encoding="utf-8", errors="replace", timeout=60,
-                   env=dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONIOENCODING="utf-8"))
+                   env=dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONIOENCODING="utf-8",
+                            LANLINK_KEY=os.urandom(32).hex()))     # gui_app bắt buộc có khóa nhóm
 assert "LAUNCH_OK" in r.stdout, r.stdout + r.stderr
 
 print("test_gui: OK" + (f" (ảnh: {SHOTS})" if SHOTS else ""))

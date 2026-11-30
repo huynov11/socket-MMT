@@ -13,6 +13,7 @@ import time
 
 import events
 import protocol
+import secure
 import state
 
 DEFAULT_BROADCAST = "255.255.255.255"
@@ -72,7 +73,7 @@ def send_hello():
     if not me["user_id"]:
         return
     try:
-        msg = protocol.encode_hello(me["user_id"], me["name"], me["port"], me["status"], me["caps"])
+        msg = secure.sign_hello(protocol.encode_hello(me["user_id"], me["name"], me["port"], me["status"], me["caps"]))
     except protocol.ProtocolError as exc:
         events.error("discovery", exc)
         return
@@ -130,6 +131,9 @@ def _choose_ip(uid, current, now, local_ips):
 
 
 def handle_packet(data: bytes, ip: str):
+    data = secure.verify_hello(data)                   # sai chữ ký / lệch giờ -> bỏ im lặng, TRƯỚC khi xử lý
+    if data is None:
+        return
     try:
         h = protocol.parse_hello(data)
     except protocol.ProtocolError:

@@ -17,11 +17,15 @@ import discovery
 import events
 import filetransfer
 import monitor
+import secure
 import state
 import storage
 import voice
 
 BCAST = "127.255.255.255"
+# Hai tiến trình dùng chung 1 khóa nhóm (tiến trình con thừa hưởng biến môi trường): mọi TCP chạy trong TLS-PSK,
+# mọi HELLO2 có chữ ký, giống gui_app khi chạy thật.
+os.environ.setdefault(secure.KEY_ENV, os.urandom(32).hex())
 KINDS = ("peer_online", "peer_offline", "message_added", "message_status", "transfer_updated", "file_offer",
          "call_state", "call_stats", "connection_changed", "monitor_sample")
 
@@ -54,6 +58,7 @@ def boot(name, data_dir, port):
     """Khởi động 1 instance như gui_app.start_session (không có GUI)."""
     voice.audio_factory = FakeIO
     voice.available = lambda: True
+    secure.enable(secure.load_key())
     storage.open_db(os.path.join(data_dir, "lanlink.db"))
     user = auth.register(f"user{port}", name, "matkhau123")
     with state.lock:
