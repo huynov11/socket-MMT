@@ -35,12 +35,17 @@ _preauth = {}                    # ip -> số kết nối chưa qua bắt tay TL
 _preauth_lock = threading.Lock()
 
 
+RESEND_WINDOW = 2       # giây: kết nối mới mở trong chừng này sau khi kết nối cũ mất -> gửi lại tin chưa ACK
+_last_closed = {}       # peer_id -> (born, lúc mất) của kết nối chat vừa mất; guarded bởi state.lock
+
+
 class Conn:
     """1 kết nối chat đang mở. opener = user_id của bên đã mở kết nối (quy tắc kết nối trùng)."""
-    __slots__ = ("sock", "send_lock", "opener", "ip")
+    __slots__ = ("sock", "send_lock", "opener", "ip", "born")
 
     def __init__(self, sock, opener, ip):
         self.sock, self.opener, self.ip = sock, opener, ip
+        self.born = time.time()
         self.send_lock = threading.Lock()
 
 
@@ -89,9 +94,26 @@ def _register(peer_id, conn):
             if conn.opener != min(peer_id, state.me["user_id"]):
                 return False
         state.chats[peer_id] = conn
+        born = old.born if old is not None else None
+        lost = _last_closed.pop(peer_id, None)
+        if born is None and lost is not None and time.time() - lost[1] < RESEND_WINDOW:
+            born = lost[0]
     if old is not None:
         _close(old.sock)        # receiver cũ thấy mình không còn trong chats -> thoát im lặng
+    if born is not None:
+        threading.Thread(target=_resend_unacked, args=(peer_id, conn, born), daemon=True, name="resend").start()
     return True
+
+
+def _resend_unacked(peer_id, conn, since):
+    """Kết nối chat vừa bị thay/mất (vd. 2 bên mở cùng lúc, 1 kết nối bị đóng): tin chưa ACK tạo từ lúc kết nối cũ mở (since, trừ RESEND_WINDOW vì tin được lưu trước khi kết nối xong) có thể rơi mất -> gửi lại.
+    Bên nhận lưu theo message_id nên tin đến 2 lần chỉ được lưu 1 lần (xem _on_message)."""
+    try:
+        for m in storage.load_messages(_me()["user_id"], peer_id):
+            if m["dir"] == "out" and m["status"] in ("pending", "sent") and m["ts"] >= since - RESEND_WINDOW:
+                protocol.send(conn.sock, protocol.encode_msg(m["id"], m["text"]), conn.send_lock)
+    except (OSError, storage.StorageError):
+        pass
 
 
 def _drop(peer_id, conn, reason):
@@ -100,6 +122,7 @@ def _drop(peer_id, conn, reason):
         mine = state.chats.get(peer_id) is conn
         if mine:
             del state.chats[peer_id]
+            _last_closed[peer_id] = (conn.born, time.time())
     _close(conn.sock)
     if mine:
         events.emit("connection_changed", peer_id=peer_id, state="closed", reason=reason)
@@ -254,16 +277,16 @@ def _on_message(peer_id, conn, mid, text):
         events.error("storage", f"Không lưu được tin: {exc}")   # không ACK: bên gửi sẽ thấy chưa nhận
         return
     state.add_traffic(peer_id, rx=len(text.encode("utf-8")))
-    protocol.send(conn.sock, protocol.encode_ack(mid), conn.send_lock)   # ACK SAU KHI đã lưu
-    if not new:
-        return                                      # tin gửi lại vì mất ACK: đã lưu rồi
-    count = 0
-    with state.lock:
-        if state.current != peer_id:
-            count = state.unread[peer_id] = state.unread.get(peer_id, 0) + 1
-    events.emit("message_added", msg=msg)
-    if count:
-        events.emit("unread_changed", peer_id=peer_id, count=count)
+    if new:                                         # không new = tin gửi lại vì mất ACK: đã lưu và báo GUI rồi
+        count = 0
+        with state.lock:
+            if state.current != peer_id:
+                count = state.unread[peer_id] = state.unread.get(peer_id, 0) + 1
+        events.emit("message_added", msg=msg)
+        if count:
+            events.emit("unread_changed", peer_id=peer_id, count=count)
+    # ACK SAU KHI đã lưu và báo GUI: nếu kết nối vừa bị thay mà gửi ACK lỗi, tin gửi lại sẽ bị coi là trùng và GUI không bao giờ thấy
+    protocol.send(conn.sock, protocol.encode_ack(mid), conn.send_lock)
 
 
 def _on_ack(peer_id, mid):
@@ -340,13 +363,16 @@ def send_text(peer_id, text, mid=None) -> dict:
             raise ValueError("Không tìm thấy tin để gửi lại")
 
     status = "failed"
-    if open_chat(peer_id):
+    for _ in range(2):          # lần 2: kết nối vừa bị bên kia đóng (2 bên mở cùng lúc) -> dùng kết nối thắng hoặc mở lại
+        if not open_chat(peer_id):
+            break
         conn = get_conn(peer_id)
         try:
             protocol.send(conn.sock, protocol.encode_msg(msg["id"], msg["text"]), conn.send_lock)
             state.add_traffic(peer_id, tx=len(msg["text"].encode("utf-8")))
             status = "sent"
-        except (ConnectionError, AttributeError):
+            break
+        except (OSError, AttributeError):
             if conn is not None:
                 _drop(peer_id, conn, "lost")
     if storage.set_message_status(owner, msg["id"], status) or status == "failed":

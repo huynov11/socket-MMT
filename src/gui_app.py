@@ -16,8 +16,9 @@ import sys
 import threading
 
 from PySide6.QtCore import QLockFile, QObject, QSettings, Qt, Signal
-from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtGui import QFont, QIcon
+from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox,
+                               QVBoxLayout)
 
 import chat
 import discovery
@@ -109,7 +110,7 @@ class App:
             self.main_win.shutdown()
             self.main_win.deleteLater()
             self.main_win = None
-        gui_theme.apply(self.qapp, self.ini.value("theme", "dark"))
+        gui_theme.apply(self.qapp, self.ini.value("theme", "light"))
         self.login_win = gui_login.LoginWindow(self)
         self.login_win.show()
 
@@ -176,8 +177,11 @@ class App:
         monitor.start()
         voice.start()
         chat.load_unread(uid)
-        self.ini.setValue("theme", self.settings["theme"])
-        gui_theme.apply(self.qapp, self.settings["theme"])
+        if not self.ini.contains("theme"):
+            self.save_setting("theme", "light")
+        theme = self.settings.get("theme", "light")
+        self.ini.setValue("theme", theme)
+        gui_theme.apply(self.qapp, theme)
         self.alone_timer = threading.Timer(ALONE_AFTER, self._warn_if_alone)
         self.alone_timer.daemon = True
         self.alone_timer.start()
@@ -227,6 +231,86 @@ def init_runtime():
     threading.Thread(target=_job_loop, daemon=True, name="gui-jobs").start()
 
 
+def _show_key_error_dialog(problem):
+    """Hộp thoại hướng dẫn khi thiếu/sai khóa nhóm; luôn dừng ứng dụng, không mở màn hình đăng nhập."""
+    dlg = QDialog()
+    dlg.setWindowTitle("LANLink — Thiếu khóa bảo mật nhóm")
+    dlg.setMinimumWidth(480)
+    v = QVBoxLayout(dlg)
+    v.setContentsMargins(24, 20, 24, 20)
+    v.setSpacing(12)
+    head = QHBoxLayout()
+    ico = QLabel()
+    ico.setPixmap(gui_widgets.vector_icon("shield_off", gui_theme.C["danger"], 28).pixmap(28, 28))
+    head.addWidget(ico)
+    title = gui_widgets.label("Không thể khởi động: Thiếu khóa nhóm", "h2")
+    title.setProperty("role", "error")
+    head.addWidget(title, 1)
+    v.addLayout(head)
+
+    body = gui_widgets.plain_label(problem, wrap=True)
+    v.addWidget(body)
+
+    cmd_box = QFrame()
+    cmd_box.setObjectName("codeBox")
+    ch = QHBoxLayout(cmd_box)
+    ch.setContentsMargins(12, 8, 10, 8)
+    cmd = gui_widgets.plain_label("python src/gui_app.py --gen-key")
+    cmd.setFont(QFont("Consolas", 10))
+    cmd.setTextInteractionFlags(Qt.TextSelectableByMouse)
+    b_copy = gui_widgets.button("Sao chép")
+    b_copy.clicked.connect(lambda: (QApplication.clipboard().setText("python src/gui_app.py --gen-key"),
+                                    b_copy.setText("Đã chép")))
+    ch.addWidget(cmd, 1)
+    ch.addWidget(b_copy)
+    v.addWidget(cmd_box)
+
+    row = QHBoxLayout()
+    row.addStretch()
+    b_close = gui_widgets.button("Đóng ứng dụng", "danger")
+    b_close.setDefault(True)
+    b_close.clicked.connect(dlg.accept)
+    row.addWidget(b_close)
+    v.addLayout(row)
+    dlg.exec()
+
+
+def _show_insecure_dialog():
+    """Hộp thoại cảnh báo rõ ràng (modal) khi bật --insecure. Trả True nếu người dùng xác nhận tiếp tục."""
+    dlg = QDialog()
+    dlg.setWindowTitle("LANLink — Cảnh báo chế độ không mã hóa")
+    dlg.setMinimumWidth(480)
+    v = QVBoxLayout(dlg)
+    v.setContentsMargins(24, 20, 24, 20)
+    v.setSpacing(12)
+    head = QHBoxLayout()
+    ico = QLabel()
+    ico.setPixmap(gui_widgets.vector_icon("shield_off", gui_theme.C["warning"], 28).pixmap(28, 28))
+    head.addWidget(ico)
+    title = gui_widgets.label("Cảnh báo: Đang chạy KHÔNG mã hóa (--insecure)", "h2")
+    title.setProperty("role", "warn")
+    head.addWidget(title, 1)
+    v.addLayout(head)
+
+    v.addWidget(gui_widgets.label(
+        "• Mọi tin nhắn và file truyền trong LAN sẽ đi ở dạng bản rõ — bất kỳ ai cùng mạng (hoặc Wireshark) đều có thể đọc được.\n"
+        "• Chỉ các máy cùng bật --insecure mới thấy và kết nối được với nhau.\n"
+        "• Chỉ nên dùng chế độ này để kiểm thử hoặc chụp gói Wireshark.",
+        wrap=True,
+    ))
+    row = QHBoxLayout()
+    row.addStretch()
+    b_quit = gui_widgets.button("Thoát")
+    b_quit.setDefault(True)
+    b_go = gui_widgets.button("Tôi hiểu rủi ro, tiếp tục", "primary")
+    b_quit.clicked.connect(dlg.reject)
+    b_go.clicked.connect(dlg.accept)
+    row.addWidget(b_quit)
+    row.addWidget(b_go)
+    v.addLayout(row)
+    return dlg.exec() == QDialog.Accepted
+
+
 def main(argv=None):
     ap =argparse.ArgumentParser(description="LANLink 2.0 - chat, file, gọi thoại trong LAN")
     ap.add_argument("--data", default="data/default", help="thư mục dữ liệu (DB, file nhận); mỗi instance 1 thư mục")
@@ -252,15 +336,15 @@ def main(argv=None):
     qapp.setApplicationName("LANLink")
     qapp.setWindowIcon(QIcon(gui_widgets.logo_pixmap(64)))
     qapp.setQuitOnLastWindowClosed(False)          # đóng cửa sổ khi bật tray không được thoát app
+    gui_theme.apply(qapp, "light")
 
     problem = security_problem(args.insecure)
     if problem:
-        QMessageBox.critical(None, "LANLink", problem)
+        _show_key_error_dialog(problem)
         return 1
     if args.insecure:
-        QMessageBox.warning(None, "LANLink", "Đang chạy KHÔNG mã hóa (--insecure): ai cùng mạng cũng đọc được "
-                                             "tin nhắn và file.\nChỉ dùng để chụp Wireshark; mọi máy phải cùng bật "
-                                             "--insecure mới thấy nhau.")
+        if not _show_insecure_dialog():
+            return 1
 
     os.makedirs(args.data, exist_ok=True)
     lock = QLockFile(os.path.join(args.data, "lanlink.lock"))

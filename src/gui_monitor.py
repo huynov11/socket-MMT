@@ -6,7 +6,8 @@ from PySide6.QtWidgets import QComboBox, QHBoxLayout, QVBoxLayout, QWidget
 import chat
 import discovery
 import gui_app
-from gui_widgets import LineChart, Metric, button, card, fmt_bps, label, page_header
+import secure
+from gui_widgets import LineChart, Metric, button, card, fmt_bps, label, page_header, repolish
 
 HISTORY = 60          # số mẫu (giây) trên biểu đồ
 
@@ -19,12 +20,16 @@ class MonitorPage(QWidget):
         self.setObjectName("page")
         v = QVBoxLayout(self)
         v.setContentsMargins(28, 24, 28, 20)
+        self.sec_pill = label("TLS 1.3" if secure.enabled() else "Không mã hóa")
+        self.sec_pill.setObjectName("secPill")
+        self.sec_pill.setProperty("insecure", not secure.enabled())
+        repolish(self.sec_pill)
         self.peer = QComboBox()
         self.peer.setMinimumWidth(240)
         self.pause = button("Tạm dừng")
         self.pause.setCheckable(True)
         v.addLayout(page_header("Network Monitor", "Theo dõi chất lượng kết nối giữa các peer.",
-                                self.peer, self.pause))
+                                self.sec_pill, self.peer, self.pause))
         v.addSpacing(8)
         m = QHBoxLayout()
         self.m_rtt = Metric("RTT", "ms", "PING2/PONG2")

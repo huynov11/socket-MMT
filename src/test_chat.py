@@ -216,7 +216,11 @@ assert m["status"] == "failed" and got("connection_changed", peer_id=CU, state="
 cu2 = FakePeer(CU, "Cu")
 t = bg(chat.send_text, CU, "lúc offline", m["id"])
 c2 = cu2.accept()
-assert protocol.read_chat_frame(c2) == ("MSG2", m["id"], "lúc offline")
+while True:                                         # kết nối mở lại ngay sau khi kết nối cũ mất: tin chưa ACK cũ được gửi lại trước
+    f = protocol.read_chat_frame(c2)
+    if f[0] == "MSG2" and f[1] == m["id"]:
+        break
+assert f == ("MSG2", m["id"], "lúc offline")
 t.join(3)
 assert storage.get_message(ME, m["id"])["status"] == "sent"
 try:
@@ -233,7 +237,7 @@ peer_got = []
 def peer_reader():
     while len(peer_got) < N:
         f = protocol.read_chat_frame(c2)
-        if f[0] == "MSG2":
+        if f[0] == "MSG2" and f[2].startswith("từ Bo"):          # bỏ qua tin cũ được gửi lại
             peer_got.append(f[2])
 
 

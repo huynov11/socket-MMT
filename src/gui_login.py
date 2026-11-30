@@ -1,147 +1,140 @@
-"""gui_login.py - Màn hình đăng nhập / đăng ký tài khoản cục bộ (mockup 01-login)."""
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+"""gui_login.py - Màn hình đăng nhập / đăng ký dạng thẻ nổi căn giữa kiểu Zalo PC / Telegram."""
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLineEdit, QStackedWidget,
                                QVBoxLayout, QWidget)
 
 import auth
+import secure
 import storage
-from gui_widgets import button, label, logo_pixmap
+from gui_widgets import ChatCanvas, button, card, label, logo_pixmap, repolish
 
 
-class _P2PArt(QWidget):
-    """Hình minh họa 3 máy A-B-C nối trực tiếp."""
-
-    def __init__(self):
-        super().__init__()
-        self.setMinimumHeight(220)
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        w, h = self.width(), self.height()
-        pts = [QPointF(w * 0.25, h * 0.2), QPointF(w * 0.75, h * 0.2), QPointF(w * 0.5, h * 0.82)]
-        p.setPen(QPen(QColor("#3b6fb6"), 3))
-        for a, b in ((0, 1), (1, 2), (2, 0)):
-            p.drawLine(pts[a], pts[b])
-        f = QFont(self.font())
-        f.setBold(True)
-        f.setPointSize(12)
-        p.setFont(f)
-        for pt, ch in zip(pts, "ABC"):
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#3b7bf6"))
-            p.drawEllipse(pt, 30, 30)
-            p.setPen(QColor("white"))
-            p.drawText(QRectF(pt.x() - 30, pt.y() - 30, 60, 60), Qt.AlignCenter, ch)
-        p.setPen(QColor("white"))
-        p.drawText(QRectF(0, h * 0.42, w, 30), Qt.AlignCenter, "P2P • LAN")
-
-
-class LoginWindow(QWidget):
+class LoginWindow(ChatCanvas):
     def __init__(self, app):
         super().__init__()
         self.app = app
-        self.setObjectName("root")
-        self.setWindowTitle("LANLink - Đăng nhập")
-        self.resize(1100, 680)
+        self.setWindowTitle("LANLink — Đăng nhập")
+        self.resize(820, 660)
+        self.setMinimumSize(520, 560)
 
-        hero = QFrame()
-        hero.setStyleSheet("QFrame { background: #13254a; border-radius: 16px; } QLabel { color: #e8edf5; }")
-        hv = QVBoxLayout(hero)
-        hv.setContentsMargins(40, 36, 40, 36)
-        brand = QHBoxLayout()
+        box = card()
+        box.setFixedWidth(440)
+        fv = QVBoxLayout(box)
+        fv.setContentsMargins(34, 30, 34, 26)
+        fv.setSpacing(8)
+
+        # ---- Thương hiệu + trạng thái bảo mật ----
         logo = label()
-        logo.setPixmap(logo_pixmap(44))
-        brand.addWidget(logo)
-        name = label("LANLink")
-        name.setStyleSheet("font-size: 18pt; font-weight: 700;")
-        brand.addWidget(name)
-        brand.addStretch()
-        hv.addLayout(brand)
-        hv.addSpacing(40)
-        for text, size in (("Kết nối gần.", 30), ("Giao tiếp trực tiếp.", 24)):
-            t = label(text)
-            t.setStyleSheet(f"font-size: {size}pt; font-weight: 700;")
-            hv.addWidget(t)
-        sub = label("Chat, chia sẻ file và gọi thoại trong LAN.\nKhông cần Internet hay máy chủ trung tâm.", wrap=True)
-        sub.setStyleSheet("color: #93a0b8; font-size: 11pt;")
-        hv.addWidget(sub)
-        hv.addWidget(_P2PArt(), 1)
+        logo.setPixmap(logo_pixmap(52))
+        logo.setAlignment(Qt.AlignCenter)
+        fv.addWidget(logo)
 
-        form = QWidget()
-        fv = QVBoxLayout(form)
-        fv.setContentsMargins(60, 60, 60, 40)
-        self.title = label("Chào mừng trở lại", "title")
+        self.title = label("LANLink", "title")
+        self.title.setAlignment(Qt.AlignCenter)
         fv.addWidget(self.title)
-        self.subtitle = label("Đăng nhập tài khoản trên thiết bị này.", "muted")
-        fv.addWidget(self.subtitle)
-        fv.addSpacing(16)
 
-        tabs = QFrame()
-        tabs.setProperty("card", True)
-        tl = QHBoxLayout(tabs)
-        tl.setContentsMargins(4, 4, 4, 4)
-        self.tab_login = button("Đăng nhập", "tab")
-        self.tab_reg = button("Đăng ký", "tab")
+        self.subtitle = label("Đăng nhập tài khoản cục bộ trên máy này.", "muted", wrap=True)
+        self.subtitle.setAlignment(Qt.AlignCenter)
+        fv.addWidget(self.subtitle)
+
+        sec_on = secure.enabled()
+        sec_pill = label("Mã hóa nhóm: TLS 1.3 + HMAC-SHA256" if sec_on else "Cảnh báo: KHÔNG mã hóa (--insecure)")
+        sec_pill.setObjectName("secPill")
+        sec_pill.setProperty("insecure", not sec_on)
+        sec_pill.setAlignment(Qt.AlignCenter)
+        repolish(sec_pill)
+        fv.addWidget(sec_pill, 0, Qt.AlignHCenter)
+        fv.addSpacing(8)
+
+        # ---- Tab gạch chân kiểu Zalo/Telegram ----
+        trow = QHBoxLayout()
+        trow.setSpacing(0)
+        self.tab_login = button("Đăng nhập", "utab")
+        self.tab_reg = button("Đăng ký", "utab")
         group = QButtonGroup(self)
         for b in (self.tab_login, self.tab_reg):
             b.setCheckable(True)
             group.addButton(b)
-            tl.addWidget(b)
-        fv.addWidget(tabs)
-        fv.addSpacing(10)
+            trow.addWidget(b, 1)
+        fv.addLayout(trow)
+
+        sep = QFrame()
+        sep.setFixedHeight(1)
+        sep.setStyleSheet("background: rgba(148,163,184,0.28); border: none;")
+        fv.addWidget(sep)
+        fv.addSpacing(8)
 
         self.stack = QStackedWidget()
-        # --- đăng nhập ---
+        # --- Tab 0: Đăng nhập ---
         lw = QWidget()
         lv = QVBoxLayout(lw)
         lv.setContentsMargins(0, 0, 0, 0)
+        lv.setSpacing(6)
         self.l_user = QLineEdit()
+        self.l_user.setPlaceholderText("Nhập tên đăng nhập")
         self.l_pass = QLineEdit()
+        self.l_pass.setPlaceholderText("Nhập mật khẩu")
         self.l_pass.setEchoMode(QLineEdit.Password)
+        self.l_show = QCheckBox("Hiện mật khẩu")
+        self.l_show.toggled.connect(lambda on: self.l_pass.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
         self.remember = QCheckBox("Ghi nhớ tên đăng nhập")
         for cap, w in (("Tên đăng nhập", self.l_user), ("Mật khẩu", self.l_pass)):
-            lv.addWidget(label(cap, "muted"))
+            lv.addWidget(label(cap, "small"))
             lv.addWidget(w)
-            lv.addSpacing(6)
-        lv.addWidget(self.remember)
+        opt_row = QHBoxLayout()
+        opt_row.addWidget(self.remember)
+        opt_row.addStretch()
+        opt_row.addWidget(self.l_show)
+        lv.addLayout(opt_row)
         self.l_btn = button("Đăng nhập", "primary")
-        lv.addSpacing(8)
+        self.l_btn.setMinimumHeight(42)
+        lv.addSpacing(10)
         lv.addWidget(self.l_btn)
         lv.addStretch()
-        # --- đăng ký ---
+
+        # --- Tab 1: Đăng ký ---
         rw = QWidget()
         rv = QVBoxLayout(rw)
         rv.setContentsMargins(0, 0, 0, 0)
+        rv.setSpacing(5)
         self.r_user, self.r_name, self.r_pass, self.r_pass2 = QLineEdit(), QLineEdit(), QLineEdit(), QLineEdit()
         self.r_user.setPlaceholderText("3-32 ký tự: a-z 0-9 _ . -")
-        self.r_name.setPlaceholderText("Tên người khác thấy trong LAN")
+        self.r_name.setPlaceholderText("Tên người khác thấy trong LAN (tối đa 32 ký tự)")
         self.r_name.setMaxLength(32)
         for w in (self.r_pass, self.r_pass2):
             w.setEchoMode(QLineEdit.Password)
         self.r_pass.setPlaceholderText("Ít nhất 8 ký tự")
-        for cap, w in (("Tên đăng nhập", self.r_user), ("Tên hiển thị", self.r_name),
+        self.r_pass2.setPlaceholderText("Nhập lại mật khẩu")
+        for cap, w in (("Tên đăng nhập (cục bộ)", self.r_user), ("Tên hiển thị", self.r_name),
                        ("Mật khẩu", self.r_pass), ("Nhập lại mật khẩu", self.r_pass2)):
-            rv.addWidget(label(cap, "muted"))
+            rv.addWidget(label(cap, "small"))
             rv.addWidget(w)
         self.r_btn = button("Tạo tài khoản", "primary")
+        self.r_btn.setMinimumHeight(42)
         rv.addSpacing(8)
         rv.addWidget(self.r_btn)
         rv.addStretch()
+
         self.stack.addWidget(lw)
         self.stack.addWidget(rw)
         fv.addWidget(self.stack, 1)
 
         self.error = label("", "error", wrap=True)
+        self.error.setAlignment(Qt.AlignCenter)
         fv.addWidget(self.error)
-        fv.addWidget(label("Tài khoản và lịch sử được lưu trên máy này.\n"
-                           f"Thư mục dữ liệu: {app.data_dir}", "small", wrap=True))
+        foot = label(f"Dữ liệu cục bộ: {app.data_dir}", "small", wrap=True)
+        foot.setAlignment(Qt.AlignCenter)
+        fv.addWidget(foot)
 
-        root = QHBoxLayout(self)
-        root.setContentsMargins(20, 20, 20, 20)
-        root.addWidget(hero, 5)
-        root.addWidget(form, 6)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 24, 24, 24)
+        root.addStretch()
+        center = QHBoxLayout()
+        center.addStretch()
+        center.addWidget(box)
+        center.addStretch()
+        root.addLayout(center)
+        root.addStretch()
 
         self.tab_login.clicked.connect(lambda: self.show_tab(0))
         self.tab_reg.clicked.connect(lambda: self.show_tab(1))
@@ -165,9 +158,9 @@ class LoginWindow(QWidget):
     def show_tab(self, i):
         self.stack.setCurrentIndex(i)
         (self.tab_login if i == 0 else self.tab_reg).setChecked(True)
-        self.title.setText("Chào mừng trở lại" if i == 0 else "Tạo tài khoản")
-        self.subtitle.setText("Đăng nhập tài khoản trên thiết bị này." if i == 0
-                              else "Tài khoản chỉ tồn tại trên máy này, không gửi qua mạng.")
+        self.title.setText("Đăng nhập LANLink" if i == 0 else "Tạo tài khoản mới")
+        self.subtitle.setText("Chat, truyền file và gọi thoại trực tiếp trong LAN." if i == 0
+                              else "Tài khoản chỉ lưu trên máy này, mật khẩu không gửi qua mạng.")
         self.error.setText("")
 
     def do_login(self):

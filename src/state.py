@@ -29,6 +29,11 @@ PROBE_TIMEOUT = 3
 MAX_WORKERS = 64              # số kết nối đang xử lý cùng lúc tối đa
 MAX_INSPECTOR_EVENTS = 2000
 STATUSES = ("online", "away")
+
+# --- bảo mật (docs/bao-mat-thiet-ke-v2.md) ---
+HELLO_MAX_SKEW = 30           # giây: HELLO2 lệch giờ hơn mức này thì bỏ (chống phát lại)
+PREAUTH_TIMEOUT = 3           # giây: bắt tay TLS + frame đầu phải xong trong thời gian này
+MAX_PREAUTH_PER_IP = 4        # kết nối chưa xác thực cùng lúc từ 1 IP; quá thì đóng ngay
 CAPS = ("chat", "file", "monitor", "voice")
 
 # --- voice (M7) ---

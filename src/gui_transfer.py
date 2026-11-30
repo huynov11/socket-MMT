@@ -12,7 +12,7 @@ import discovery
 import filetransfer
 import state
 import storage
-from gui_widgets import Metric, button, card, label, page_header, repolish
+from gui_widgets import Metric, button, card, label, page_header, plain_label, repolish
 
 ACTIVE = ("queued", "connecting", "waiting", "offered", "transferring", "verifying")
 STATUS_TEXT = {"queued": "Đang chờ", "connecting": "Đang kết nối", "waiting": "Chờ người nhận đồng ý",
@@ -97,22 +97,26 @@ class TransferRow(QFrame):
         h.setContentsMargins(14, 12, 14, 12)
         h.setSpacing(14)
         ext = os.path.splitext(t["name"])[1][1:].upper()[:4] or "FILE"
+        ext_bg = {"PDF": "rgba(220,38,38,0.14)", "PNG": "rgba(124,58,237,0.14)", "JPG": "rgba(124,58,237,0.14)",
+                  "JPEG": "rgba(124,58,237,0.14)", "ZIP": "rgba(217,119,6,0.16)", "RAR": "rgba(217,119,6,0.16)"}.get(
+            ext, "rgba(0,104,255,0.13)")
+        ext_fg = {"PDF": "#dc2626", "PNG": "#7c3aed", "JPG": "#7c3aed", "JPEG": "#7c3aed",
+                  "ZIP": "#b45309", "RAR": "#b45309"}.get(ext, "#0068ff")
         self.icon = label(ext)
-        self.icon.setFixedSize(52, 52)
+        self.icon.setFixedSize(48, 48)
         self.icon.setAlignment(Qt.AlignCenter)
-        self.icon.setStyleSheet("background: rgba(91,145,248,0.18); border-radius: 8px; font-weight: 700;")
+        self.icon.setStyleSheet(f"background: {ext_bg}; color: {ext_fg}; border-radius: 10px; font-weight: 700; font-size: 9pt;")
         h.addWidget(self.icon, 0, Qt.AlignTop)
         mid = QVBoxLayout()
         mid.setSpacing(4)
         top = QHBoxLayout()
-        self.name = label(t["name"])
-        self.name.setStyleSheet("font-weight: 700; font-size: 11pt;")
-        self.name.setTextFormat(Qt.PlainText)
+        self.name = plain_label(t["name"])
+        self.name.setStyleSheet("font-weight: 700; font-size: 10.5pt;")
         self.pct = label("", "pct")
         top.addWidget(self.name, 1)
         top.addWidget(self.pct)
         mid.addLayout(top)
-        self.sub = label("", "muted")
+        self.sub = plain_label("", "muted")
         mid.addWidget(self.sub)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
@@ -206,7 +210,7 @@ class TransferPage(QWidget):
         chips = QHBoxLayout()
         group = QButtonGroup(self)
         for i, (text, statuses) in enumerate(self.FILTERS):
-            b = button(text, "chip")
+            b = button(text, "utab")
             b.setCheckable(True)
             b.setChecked(i == 0)
             b.clicked.connect(lambda _=False, s=statuses: self.set_filter(s))

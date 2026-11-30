@@ -15,6 +15,7 @@ import gui_app
 import gui_theme
 import gui_transfer
 import protocol
+import secure
 import state
 import storage
 import voice
@@ -48,26 +49,34 @@ class SettingsPage(QWidget):
         scroll.setWidget(inner)
         outer.addWidget(scroll)
         v = QVBoxLayout(inner)
-        v.setContentsMargins(28, 24, 28, 20)
-        v.addLayout(page_header("Cài đặt & hồ sơ", "Cá nhân hóa trải nghiệm theo tài khoản cục bộ."))
-        grid = QGridLayout()
-        grid.setSpacing(16)
-        v.addLayout(grid)
+        v.setContentsMargins(28, 22, 28, 28)
+        wrap = QWidget()
+        wrap.setMaximumWidth(780)
+        wv = QVBoxLayout(wrap)
+        wv.setContentsMargins(0, 0, 0, 0)
+        wv.setSpacing(14)
+        wv.addLayout(page_header("Cài đặt & hồ sơ", "Cá nhân hóa trải nghiệm theo tài khoản cục bộ trên thiết bị này."))
+        center = QHBoxLayout()
+        center.addStretch()
+        center.addWidget(wrap, 1)
+        center.addStretch()
+        v.addLayout(center)
+        v.addStretch()
         user = self.app.user
         s = self.app.settings
 
         # ---- hồ sơ ----
-        c, cv = _box("Hồ sơ cá nhân", "Tài khoản được quản lý trên thiết bị này.")
+        c, cv = _box("Hồ sơ cá nhân", "Tài khoản được quản lý cục bộ trên thiết bị này.")
         row = QHBoxLayout()
-        self.avatar = Avatar(size=72)
+        self.avatar = Avatar(size=68)
         row.addWidget(self.avatar)
         b_av = button("Đổi avatar")
-        b_av_rm = button("Bỏ avatar")
+        b_av_rm = button("Bỏ avatar", "ghost")
         row.addWidget(b_av)
         row.addWidget(b_av_rm)
         row.addStretch()
         cv.addLayout(row)
-        cv.addWidget(label(f"Tên đăng nhập: {user['username']}  •  ID: {user['user_id'][:8]}…", "muted"))
+        cv.addWidget(label(f"Tên đăng nhập: {user['username']}  •  ID: {user['user_id'][:8]}…", "small"))
         cv.addWidget(label("Tên hiển thị (người khác thấy trong LAN)", "muted"))
         nrow = QHBoxLayout()
         self.name = QLineEdit(user["display_name"])
@@ -76,20 +85,19 @@ class SettingsPage(QWidget):
         nrow.addWidget(self.name, 1)
         nrow.addWidget(b_name)
         cv.addLayout(nrow)
-        cv.addWidget(label("Trạng thái", "muted"))
+        cv.addWidget(label("Trạng thái hoạt động", "muted"))
         self.status = QComboBox()
         self.status.addItem("Online", "online")
         self.status.addItem("Vắng mặt (away)", "away")
         cv.addWidget(self.status)
-        cv.addStretch()
-        grid.addWidget(c, 0, 0)
+        wv.addWidget(c)
 
         # ---- giao diện & thông báo ----
         c, cv = _box("Giao diện & thông báo")
         form = QFormLayout()
         self.theme = QComboBox()
-        self.theme.addItem("Dark mode", "dark")
-        self.theme.addItem("Light mode", "light")
+        self.theme.addItem("Tối (Dark Carbon)", "dark")
+        self.theme.addItem("Sáng (Light Zalo/Telegram)", "light")
         self.theme.setCurrentIndex(0 if s["theme"] != "light" else 1)
         form.addRow("Chủ đề", self.theme)
         cv.addLayout(form)
@@ -100,10 +108,9 @@ class SettingsPage(QWidget):
             w.setChecked(s[key] == "1")
             w.toggled.connect(lambda on, k=key: self.app.save_setting(k, "1" if on else "0"))
             cv.addWidget(w)
-        cv.addWidget(label("Khi bật tray: nút X chỉ ẩn cửa sổ. Muốn tắt hẳn (ngừng online) dùng "
-                           "chuột phải biểu tượng tray → Thoát.", "small", wrap=True))
-        cv.addStretch()
-        grid.addWidget(c, 0, 1)
+        cv.addWidget(label("Khi bật tray: nút X chỉ ẩn cửa sổ. Muốn tắt hẳn dùng chuột phải biểu tượng tray → Thoát.",
+                           "small", wrap=True))
+        wv.addWidget(c)
 
         # ---- lưu trữ ----
         c, cv = _box("Lưu trữ cục bộ")
@@ -119,15 +126,15 @@ class SettingsPage(QWidget):
         cv.addLayout(drow)
         cv.addWidget(label("Đổi thư mục không chuyển file cũ. Dữ liệu chỉ nằm trên máy này "
                            f"(thư mục dữ liệu: {self.app.data_dir}).", "small", wrap=True))
-        cv.addStretch()
-        grid.addWidget(c, 1, 0)
+        wv.addWidget(c)
 
         # ---- mạng & âm thanh ----
-        c, cv = _box("Mạng & âm thanh")
+        c, cv = _box("Mạng, bảo mật & âm thanh")
         self.net = QFormLayout()
         self.net_labels = {}
-        for key in ("Trạng thái", "TCP listening", "UDP discovery", "Broadcast", "IP của máy", "Gọi thoại"):
+        for key in ("Mã hóa nhóm", "Trạng thái", "TCP listening", "UDP discovery", "Broadcast", "IP của máy", "Gọi thoại"):
             lab = label("")
+            lab.setTextFormat(Qt.PlainText)
             lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
             self.net_labels[key] = lab
             self.net.addRow(label(key, "muted"), lab)
@@ -137,11 +144,10 @@ class SettingsPage(QWidget):
         af.addRow(label("Microphone", "muted"), self.mic)
         af.addRow(label("Loa", "muted"), self.spk)
         cv.addLayout(af)
-        cv.addStretch()
-        grid.addWidget(c, 1, 1)
+        wv.addWidget(c)
 
-        # ---- bảo mật ----
-        c, cv = _box("Bảo mật", "Mật khẩu chỉ dùng để mở tài khoản trên máy này, không gửi qua mạng.")
+        # ---- bảo mật tài khoản ----
+        c, cv = _box("Tài khoản & mật khẩu", "Mật khẩu chỉ dùng để mở tài khoản trên máy này, không gửi qua mạng.")
         self.old_pw, self.new_pw, self.new_pw2 = QLineEdit(), QLineEdit(), QLineEdit()
         pf = QFormLayout()
         for w, text in ((self.old_pw, "Mật khẩu hiện tại"), (self.new_pw, "Mật khẩu mới"),
@@ -152,14 +158,13 @@ class SettingsPage(QWidget):
         self.pw_msg = label("", wrap=True)
         cv.addWidget(self.pw_msg)
         prow = QHBoxLayout()
-        b_pw = button("Đổi mật khẩu")
+        b_pw = button("Đổi mật khẩu", "primary")
         b_logout = button("Đăng xuất", "danger")
         prow.addWidget(b_pw)
         prow.addStretch()
         prow.addWidget(b_logout)
         cv.addLayout(prow)
-        grid.addWidget(c, 2, 0, 1, 2)
-        v.addStretch()
+        wv.addWidget(c)
 
         b_av.clicked.connect(self.change_avatar)
         b_av_rm.clicked.connect(lambda: self._set_avatar(None))
@@ -187,6 +192,10 @@ class SettingsPage(QWidget):
         self.status.blockSignals(False)
         self.dl.setText(folder)
         n = self.net_labels
+        n["Mã hóa nhóm"].setText(
+            "TLS 1.3 (TCP) + HMAC-SHA256 (UDP) • âm thanh UDP không mã hóa" if secure.enabled()
+            else "KHÔNG mã hóa (--insecure)"
+        )
         n["Trạng thái"].setText("Online" if me["status"] == "online" else "Vắng mặt")
         n["TCP listening"].setText(str(me["port"]))
         n["UDP discovery"].setText(str(state.UDP_PORT))
@@ -274,6 +283,7 @@ class SettingsPage(QWidget):
         self.app.save_setting("theme", theme)
         self.app.ini.setValue("theme", theme)
         gui_theme.apply(self.app.qapp, theme)
+        self.main.refresh_theme()
 
     def pick_dir(self):
         with state.lock:

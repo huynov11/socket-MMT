@@ -4,7 +4,7 @@ import time
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QHBoxLayout, QHeaderView,
-                               QLineEdit, QTableView, QVBoxLayout, QWidget)
+                               QLineEdit, QSplitter, QTableView, QVBoxLayout, QWidget)
 
 import gui_theme
 import inspector
@@ -96,7 +96,8 @@ class InspectorPage(QWidget):
         self.b_pause = button("Tạm dừng")
         self.b_pause.setCheckable(True)
         b_clear = button("Xóa")
-        v.addLayout(page_header("Protocol Inspector", "Quan sát frame của ứng dụng, không phải packet capture.",
+        v.addLayout(page_header("Protocol Inspector",
+                                "Quan sát frame tầng ứng dụng (trước mã hóa TLS), không phải packet capture.",
                                 self.b_pause, b_clear))
         v.addSpacing(6)
 
@@ -132,20 +133,28 @@ class InspectorPage(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.verticalHeader().hide()
         self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
         self.table.setWordWrap(False)
         hdr = self.table.horizontalHeader()
         for i, w in enumerate((110, 90, 50, 170, 120, 60)):
             hdr.resizeSection(i, w)
         hdr.setSectionResizeMode(len(COLUMNS) - 1, QHeaderView.Stretch)
-        v.addWidget(self.table, 3)
+        split = QSplitter(Qt.Vertical)
+        top_box = QWidget()
+        tv = QVBoxLayout(top_box)
+        tv.setContentsMargins(0, 0, 0, 4)
+        tv.setSpacing(4)
+        tv.addWidget(self.table, 1)
         self.count = label("", "small")
-        v.addWidget(self.count)
+        tv.addWidget(self.count)
+        split.addWidget(top_box)
 
         detail = card()
         dv = QVBoxLayout(detail)
         dv.setContentsMargins(18, 12, 18, 12)
         dv.addWidget(label("Chi tiết frame đã chọn", "h2"))
         self.d_title = label("Chọn 1 dòng để xem header / payload / hex.", "muted")
+        self.d_title.setTextFormat(Qt.PlainText)
         dv.addWidget(self.d_title)
         cols = QHBoxLayout()
         left, right = QVBoxLayout(), QVBoxLayout()
@@ -153,7 +162,7 @@ class InspectorPage(QWidget):
         self.d_raw = label("", wrap=True)
         self.d_raw.setTextFormat(Qt.PlainText)
         self.d_raw.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.d_raw.setStyleSheet("font-size: 12pt; font-weight: 700;")
+        self.d_raw.setStyleSheet("font-size: 11.5pt; font-weight: 700;")
         left.addWidget(self.d_raw)
         self.d_len = label("", "muted")
         left.addWidget(self.d_len)
@@ -169,7 +178,10 @@ class InspectorPage(QWidget):
         cols.addLayout(left, 1)
         cols.addLayout(right, 1)
         dv.addLayout(cols)
-        v.addWidget(detail, 2)
+        split.addWidget(detail)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 2)
+        v.addWidget(split, 1)
 
         self.flush_timer = QTimer(self, interval=200)          # gom sự kiện, không vẽ lại mỗi frame
         self.flush_timer.timeout.connect(self.flush)
