@@ -36,7 +36,7 @@ import voice
 NO_KEY = ("Chưa có khóa nhóm (file data/lanlink.key ở thư mục gốc repo, hoặc biến môi trường LANLINK_KEY).\n\n"
           "Một máy chạy:  python src/gui_app.py --gen-key\n"
           "rồi chép data/lanlink.key sang thư mục data/ ở gốc repo trên mọi máy trong nhóm.")
-ALONE_AFTER = 15     # giây: sau khi đăng nhập mà chưa thấy ai thì nhắc kiểm tra khóa / giờ / tường lửa
+ALONE_AFTER = state.PEER_TIMEOUT     # giây: sau khi đăng nhập mà chưa thấy ai thì nhắc kiểm tra khóa / giờ / tường lửa
 
 
 def security_problem(insecure):
@@ -77,17 +77,6 @@ def _job_loop():
 
 def run_bg(fn, *args, done=None):
     _jobs.put((fn, args, done))
-
-
-def audio_index(name, inputs=True):
-    """Tên thiết bị (lưu trong settings) -> index của sounddevice; không thấy -> None (mặc định)."""
-    if not name:
-        return None
-    ins, outs = voice.list_devices()
-    for i, n in ins if inputs else outs:
-        if n == name:
-            return i
-    return None
 
 
 class App:
@@ -161,8 +150,6 @@ class App:
         uid = user["user_id"]
         self.user = user
         self.settings = storage.get_settings(uid)
-        voice.input_device = audio_index(self.settings["audio_input"], True)
-        voice.output_device = audio_index(self.settings["audio_output"], False)
         caps = ["chat", "file", "monitor"] + (["voice"] if voice.available() else [])
         state.reset()
         with state.lock:
@@ -335,7 +322,7 @@ def main(argv=None):
     qapp = QApplication.instance() or QApplication(sys.argv)
     qapp.setApplicationName("LANLink")
     qapp.setWindowIcon(QIcon(gui_widgets.logo_pixmap(64)))
-    qapp.setQuitOnLastWindowClosed(False)          # đóng cửa sổ khi bật tray không được thoát app
+    qapp.setQuitOnLastWindowClosed(False)          # đóng cửa sổ đăng nhập để mở cửa sổ chính không được thoát app
     gui_theme.apply(qapp, "light")
 
     problem = security_problem(args.insecure)

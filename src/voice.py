@@ -30,8 +30,6 @@ SEQ_MOD = 2 ** 32
 
 _lock = threading.Lock()
 _call = None                      # cuộc gọi hiện tại (chỉ 1)
-input_device = None               # None = thiết bị mặc định
-output_device = None
 
 
 def _seq_before(a, b):
@@ -104,23 +102,11 @@ def level(pcm: bytes) -> float:
 def available() -> bool:
     try:
         import sounddevice as sd
-        sd.check_input_settings(device=input_device, channels=1, dtype="int16", samplerate=state.AUDIO_RATE)
-        sd.check_output_settings(device=output_device, channels=1, dtype="int16", samplerate=state.AUDIO_RATE)
+        sd.check_input_settings(channels=1, dtype="int16", samplerate=state.AUDIO_RATE)
+        sd.check_output_settings(channels=1, dtype="int16", samplerate=state.AUDIO_RATE)
         return True
     except Exception:
         return False
-
-
-def list_devices():
-    """([(index, tên) micro], [(index, tên) loa])."""
-    try:
-        import sounddevice as sd
-        devs = sd.query_devices()
-    except Exception:
-        return [], []
-    ins = [(i, d["name"]) for i, d in enumerate(devs) if d["max_input_channels"] > 0]
-    outs = [(i, d["name"]) for i, d in enumerate(devs) if d["max_output_channels"] > 0]
-    return ins, outs
 
 
 class SoundDeviceIO:
@@ -140,8 +126,8 @@ class SoundDeviceIO:
             outdata[:] = data if len(data) == len(outdata) else bytes(len(outdata))
 
         common = dict(samplerate=state.AUDIO_RATE, channels=1, dtype="int16", blocksize=state.AUDIO_FRAME)
-        self.streams = [sd.RawInputStream(device=input_device, callback=cb_in, **common),
-                        sd.RawOutputStream(device=output_device, callback=cb_out, **common)]
+        self.streams = [sd.RawInputStream(callback=cb_in, **common),
+                        sd.RawOutputStream(callback=cb_out, **common)]
         for s in self.streams:
             s.start()
 
@@ -361,9 +347,12 @@ def set_mute(mute: bool):
 #  Âm thanh qua UDP
 # =====================================================================
 def _start_media(c):
+    with _lock:
+        if _call is not c:                       # vừa hết giờ / bị hủy: không mở micro
+            return
+        c["state"], c["connected"] = "active", time.time()
     if c["timer"]:
         c["timer"].cancel()
-    c["state"], c["connected"] = "active", time.time()
     c["last_media"] = time.monotonic()
     _save(c, connected_at=c["connected"])
     for target in (_sender, _receiver, _watchdog):
@@ -372,6 +361,9 @@ def _start_media(c):
         io = audio_factory()
         io.start(lambda data: _capture(c, data), lambda: _pull(c))
         c["io"] = io
+        if c["stop"].is_set():                   # cuộc gọi kết thúc trong lúc đang mở micro: _end chưa thấy io để tắt
+            io.stop()
+            return
     except Exception as exc:
         chat.send_frame(c["peer_id"], protocol.encode_call_end(c["id"], "io_error"))
         _end(c, "io_error")

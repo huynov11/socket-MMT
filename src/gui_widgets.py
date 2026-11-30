@@ -3,7 +3,7 @@ import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 import gui_theme
 
@@ -219,26 +219,27 @@ def fmt_duration(sec):
     return f"{sec // 3600:02d}:{sec // 60 % 60:02d}:{sec % 60:02d}"
 
 
+class ComboBox(QComboBox):
+    """Dropdown không đổi lựa chọn khi lăn chuột; trang chứa nó vẫn cuộn bình thường."""
+
+    def wheelEvent(self, e):
+        e.ignore()
+
+
 class Avatar(QWidget):
-    """Ảnh đại diện tròn: ảnh cục bộ nếu có, không thì chữ cái đầu trên nền màu theo user_id."""
+    """Ảnh đại diện tròn: chữ cái đầu trên nền màu theo user_id."""
 
     def __init__(self, name="?", key="", size=40, dot=None, parent=None):
         super().__init__(parent)
         self.setFixedSize(size, size)
-        self.name, self.key, self.size_, self.dot, self.pixmap = name, key, size, dot, None
+        self.name, self.key, self.size_, self.dot = name, key, size, dot
 
-    def set(self, name=None, key=None, dot=None, image=None):
+    def set(self, name=None, key=None, dot=None):
         if name is not None:
             self.name = name
         if key is not None:
             self.key = key
         self.dot = dot
-        self.pixmap = None
-        if image:
-            pm = QPixmap(image)
-            if not pm.isNull():
-                self.pixmap = pm.scaled(self.size_, self.size_, Qt.KeepAspectRatioByExpanding,
-                                        Qt.SmoothTransformation)
         self.update()
 
     def paintEvent(self, _):
@@ -247,18 +248,13 @@ class Avatar(QWidget):
         s = self.size_
         path = QPainterPath()
         path.addEllipse(QRectF(0, 0, s, s))
-        if self.pixmap:
-            p.setClipPath(path)
-            p.drawPixmap(0, 0, self.pixmap)
-            p.setClipping(False)
-        else:
-            p.fillPath(path, QColor(color_for(self.key or self.name)))
-            f = QFont(self.font())
-            f.setBold(True)
-            f.setPixelSize(int(s * 0.38))
-            p.setFont(f)
-            p.setPen(QColor("white"))
-            p.drawText(QRectF(0, 0, s, s), Qt.AlignCenter, initials(self.name))
+        p.fillPath(path, QColor(color_for(self.key or self.name)))
+        f = QFont(self.font())
+        f.setBold(True)
+        f.setPixelSize(int(s * 0.38))
+        p.setFont(f)
+        p.setPen(QColor("white"))
+        p.drawText(QRectF(0, 0, s, s), Qt.AlignCenter, initials(self.name))
         if self.dot:
             r = max(10, s // 4)
             p.setPen(QPen(QColor(gui_theme.C["panel"]), 2.2))

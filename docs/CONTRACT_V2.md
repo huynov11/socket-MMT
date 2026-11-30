@@ -36,7 +36,7 @@ LanLink/
 │   ├── gui_transfer.py   Trung tâm truyền file + thẻ file dùng chung với chat
 │   ├── gui_monitor.py · gui_inspector.py · gui_settings.py · gui_call.py
 │   └── test_*.py
-├── data/                 dữ liệu mỗi instance (lanlink.db, gui.ini, avatars/, downloads/) + khóa nhóm data/lanlink.key — gitignore
+├── data/                 dữ liệu mỗi instance (lanlink.db, gui.ini, downloads/) + khóa nhóm data/lanlink.key — gitignore
 └── docs/  CONTRACT_V2.md · LANLink_2.0_SCOPE.md · assets/
 ```
 `lanchat.py` và `ui.py` của V1 **bị bỏ** trên nhánh `v2` (CLI nằm ở tag `v1.0-cli`).
@@ -46,7 +46,7 @@ LanLink/
 python src/gui_app.py --data data/huy [--port 5000] [--broadcast 127.255.255.255] [--insecure]
 python src/gui_app.py --gen-key        # một lần cho cả nhóm: tạo data/lanlink.key rồi thoát
 ```
-- `--data`: thư mục dữ liệu riêng của instance (DB, file nhận, avatar). Khóa bằng `lanlink.lock`: 2 cửa sổ không dùng chung 1 thư mục.
+- `--data`: thư mục dữ liệu riêng của instance (DB, file nhận). Khóa bằng `lanlink.lock`: 2 cửa sổ không dùng chung 1 thư mục.
 - Tên hiển thị và `user_id` lấy từ **tài khoản** (màn hình đăng nhập/đăng ký), không còn tham số `--name`.
 - `--port`: bỏ trống → lấy cổng trống đầu tiên từ 5000 (2 cửa sổ trên 1 máy không cần tự chọn cổng).
 - `--broadcast 127.255.255.255`: test nhiều cửa sổ trên 1 máy không có mạng.
@@ -88,7 +88,7 @@ Không có import vòng: `filetransfer` không import `chat`; `chat` gọi `moni
 |---|---|---|
 | `UDP_PORT` | 9999 | discovery (đề bài) |
 | `BROADCAST_INTERVAL` | 3 s | đề bài |
-| `PEER_TIMEOUT` | 10 s | đề bài, so bằng `time.monotonic()` |
+| `PEER_TIMEOUT` | 10 s | đề bài, so bằng `time.monotonic()`, quét mỗi 0,2 s |
 | `DEFAULT_TCP_PORT` | 5000 | |
 | `CONNECT_TIMEOUT` | 3 s | |
 | `HEADER_TIMEOUT` | 10 s | kết nối mới phải gửi xong frame đầu trong thời gian này |
@@ -102,7 +102,7 @@ Không có import vòng: `filetransfer` không import `chat`; `chat` gọi `moni
 | `PROBE_INTERVAL` / `PROBE_TIMEOUT` | 1 s / 3 s | monitor |
 | `MAX_WORKERS` | 64 | kết nối đang xử lý cùng lúc; quá → đóng ngay |
 | `MAX_INSPECTOR_EVENTS` | 2000 | bộ đệm vòng của inspector |
-| `CALL_RING_TIMEOUT` / `MEDIA_IDLE_TIMEOUT` | 30 s / 5 s | đổ chuông / không còn gói âm thanh |
+| `CALL_RING_TIMEOUT` / `MEDIA_IDLE_TIMEOUT` | 30 s / 5 s | đổ chuông (2 bên hiện đếm ngược, hết giờ tự ngắt) / không còn gói âm thanh |
 | `AUDIO_FORMAT` | `pcm16le-16000-mono-20ms` | 320 mẫu = 640 byte mỗi khung |
 | `JITTER_PREBUFFER` / `JITTER_MAX` | 3 / 10 khung | 60 ms / 200 ms |
 | `DOWNLOAD_DIR` | `downloads/` | đề bài (tính theo `--data`) |
@@ -140,7 +140,7 @@ mac = HMAC-SHA256(khóa nhóm, mọi byte đứng trước mac, tính cả "<tim
 ```
 - Nhận: `secure.verify_hello` kiểm tra `mac` (`hmac.compare_digest`) và `|giờ máy − timestamp| ≤ HELLO_MAX_SKEW` **trước** `protocol.parse_hello`; sai → bỏ im lặng. `--insecure`: gói chỉ có 6 trường đầu như cũ (hai chế độ không thấy nhau).
 - `caps`: token ASCII nối bằng `,` trong số `chat,file,monitor,voice`. `voice` chỉ có khi máy mở được micro + loa.
-- Gửi mỗi 3 s và **ngay khi** đổi status/tên/thiết bị âm thanh. Socket: `SO_REUSEADDR` + `SO_BROADCAST`. Broadcast mặc định gửi riêng qua từng card mạng (giữ cách V1).
+- Gửi mỗi 3 s và **ngay khi** đổi status/tên. Socket: `SO_REUSEADDR` + `SO_BROADCAST`. Broadcast mặc định gửi riêng qua từng card mạng (giữ cách V1). Sau mỗi lần broadcast, gửi thêm cùng gói đó **thẳng tới IP của từng peer đã thấy** (mạng có thể làm mất broadcast ở một chiều); không làm vậy khi `--broadcast` là `127.x`. **Không** trả lời ngay khi nhận `HELLO2` (tránh vòng lặp vô tận).
 - Nhận: gói sai hoặc dài quá `MAX_DATAGRAM` → bỏ qua im lặng. IP lấy từ `recvfrom`, không tin IP trong gói. 1 peer nghe từ nhiều IP → giữ IP ổn định, ưu tiên IP cùng LAN.
 - `user_id` của chính mình → bỏ qua. Cùng ID mà khác port → `service_error` "trùng ID" (1 lần), không gộp.
 - Peer mới → `peer_online`; đổi tên/status/endpoint → `peer_updated`; quá `PEER_TIMEOUT` → xóa khỏi `state.peers` + `peer_offline`.
@@ -216,7 +216,7 @@ header 30 byte (struct "!2sBB16sIIH"): magic "LL" | version 1 | type 1 | call_id
 payload 640 byte PCM16 little-endian, mono, 16 kHz
 ```
 - Chỉ **1** cuộc gọi mỗi instance; đang bận → `CALL_BUSY2`. `format` khác `AUDIO_FORMAT` hoặc không có micro/loa → `CALL_REJECT2 ... unsupported`.
-- Micro chỉ mở **sau khi** đã chấp nhận. Không ghi âm, không lưu âm thanh.
+- Luôn dùng micro/loa **mặc định của hệ thống**, app không cho chọn. Micro chỉ mở **sau khi** đã chấp nhận. Không ghi âm, không lưu âm thanh.
 - Bên nhận chỉ nhận gói đúng `call_id` **và** đúng IP/cổng của peer; gói khác bị đếm `bad` và bỏ.
 - Tắt micro vẫn gửi khung im lặng (seq liên tục). Mất gói → phát im lặng, không gửi lại. Bộ đệm jitter tối đa `JITTER_MAX` khung: đầy thì bỏ khung cũ nhất để độ trễ không tăng mãi.
 - Không nhận gói âm thanh quá `MEDIA_IDLE_TIMEOUT` hoặc kết nối chat đóng → kết thúc với `lost`.
@@ -230,7 +230,7 @@ Một lock: `state.lock`. Mọi đọc/ghi các biến dưới đây nằm trong
 
 | Biến | Kiểu | Module ghi |
 |---|---|---|
-| `me` | `{"user_id", "name", "port", "status", "caps"}` | gui_app (đăng nhập), discovery (status/tên), gui_settings (caps khi đổi thiết bị âm thanh) |
+| `me` | `{"user_id", "name", "port", "status", "caps"}` | gui_app (đăng nhập), discovery (status/tên) |
 | `peers` | `user_id → {"name", "ip", "port", "status", "caps", "last_seen"(monotonic)}` | discovery |
 | `chats` | `user_id → chat.Conn` (`sock`, `send_lock`, `opener`, `ip`) | chat |
 | `current` | `user_id` hoặc `None`: cuộc trò chuyện **đang thật sự được xem** | chat (`set_current`, GUI gọi) |
@@ -304,7 +304,7 @@ Inspector **không** làm protocol import nó: `protocol.tap = None`; khác `Non
 
 ### `gui_app.py`
 `run_bg(fn, *args, done=None)`: chạy trên thread lệnh; lỗi → `service_error`; `done(kết quả)` gọi lại trên thread GUI.
-`App.start_session(user)` / `stop_session()`: bật/tắt server TCP, discovery, inspector, monitor, voice theo thứ tự. Sau 15 s chưa thấy peer nào → `service_error` (`where="security"`) nhắc kiểm tra khóa / giờ / tường lửa.
+`App.start_session(user)` / `stop_session()`: bật/tắt server TCP, discovery, inspector, monitor, voice theo thứ tự. Sau `PEER_TIMEOUT` (10 s) chưa thấy peer nào → `service_error` (`where="security"`) nhắc kiểm tra khóa / giờ / tường lửa.
 `security_problem(insecure)`: nạp khóa + `secure.enable`; trả câu lỗi hoặc `None` (gọi trong `main()` trước màn hình đăng nhập).
 
 ### `secure.py`
@@ -338,7 +338,7 @@ Inspector **không** làm protocol import nó: `protocol.tap = None`; khác `Non
 | M3 | `storage.py` | `test_storage.py` |
 | M4 | File V2 + Trung tâm truyền file | `test_filetransfer.py`, `test_gui.py` |
 | M5 | Monitor + Inspector | `test_monitor.py`, `test_gui.py` |
-| M6 | Auth, theme, settings, tray | `test_storage.py`, `test_gui.py` |
+| M6 | Auth, theme, settings | `test_storage.py`, `test_gui.py` |
 | M7 | Voice | `test_voice.py`, `test_e2e.py` |
 | M8 | Bảo mật: TLS-PSK, ký HELLO2, giới hạn kết nối chưa xác thực | `test_secure.py`, `test_security.py`, `test_e2e.py` (có khóa) |
 | — | 2 instance thật, 2 tiến trình | `test_e2e.py` |
@@ -347,7 +347,7 @@ Inspector **không** làm protocol import nó: `protocol.tap = None`; khác `Non
 
 ## 10. Không làm
 
-Server trung tâm, Internet/NAT, chat nhóm, video, gửi tiếp file bị đứt, mã hóa/xác thực **gói âm thanh**, khóa riêng cho từng người (cả nhóm chung 1 khóa), hàng đợi tin khi peer offline, tương thích ngược với V1, CLI trên nhánh `v2`, sao lưu/khôi phục (P2), avatar hiển thị phía peer (chỉ avatar cục bộ; peer thấy chữ cái đầu).
+Server trung tâm, Internet/NAT, chat nhóm, video, gửi tiếp file bị đứt, mã hóa/xác thực **gói âm thanh**, khóa riêng cho từng người (cả nhóm chung 1 khóa), hàng đợi tin khi peer offline, tương thích ngược với V1, CLI trên nhánh `v2`, sao lưu/khôi phục (P2), avatar ảnh (mọi nơi dùng chữ cái đầu; cột `users.avatar_path` không còn dùng), thu nhỏ xuống khay khi đóng cửa sổ (nút X thoát app; icon khay chỉ để hiện thông báo và menu mở/thoát), chọn micro/loa trong app.
 
 ---
 

@@ -2,16 +2,13 @@
 mạng & âm thanh, đổi mật khẩu, đăng xuất."""
 import os
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QImageReader
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLineEdit,
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit,
                                QMessageBox, QScrollArea, QVBoxLayout, QWidget)
 
 import auth
 import discovery
-import events
 import filetransfer
-import gui_app
 import gui_theme
 import gui_transfer
 import protocol
@@ -19,9 +16,7 @@ import secure
 import state
 import storage
 import voice
-from gui_widgets import Avatar, button, card, label, page_header
-
-AVATAR_MAX_BYTES = 5 * 1024 * 1024
+from gui_widgets import Avatar, ComboBox, button, card, label, page_header
 
 
 def _box(title, sub=None):
@@ -70,10 +65,6 @@ class SettingsPage(QWidget):
         row = QHBoxLayout()
         self.avatar = Avatar(size=68)
         row.addWidget(self.avatar)
-        b_av = button("Đổi avatar")
-        b_av_rm = button("Bỏ avatar", "ghost")
-        row.addWidget(b_av)
-        row.addWidget(b_av_rm)
         row.addStretch()
         cv.addLayout(row)
         cv.addWidget(label(f"Tên đăng nhập: {user['username']}  •  ID: {user['user_id'][:8]}…", "small"))
@@ -86,7 +77,7 @@ class SettingsPage(QWidget):
         nrow.addWidget(b_name)
         cv.addLayout(nrow)
         cv.addWidget(label("Trạng thái hoạt động", "muted"))
-        self.status = QComboBox()
+        self.status = ComboBox()
         self.status.addItem("Online", "online")
         self.status.addItem("Vắng mặt (away)", "away")
         cv.addWidget(self.status)
@@ -95,7 +86,7 @@ class SettingsPage(QWidget):
         # ---- giao diện & thông báo ----
         c, cv = _box("Giao diện & thông báo")
         form = QFormLayout()
-        self.theme = QComboBox()
+        self.theme = ComboBox()
         self.theme.addItem("Tối (Dark Carbon)", "dark")
         self.theme.addItem("Sáng (Light Zalo/Telegram)", "light")
         self.theme.setCurrentIndex(0 if s["theme"] != "light" else 1)
@@ -103,13 +94,10 @@ class SettingsPage(QWidget):
         cv.addLayout(form)
         self.notif = QCheckBox("Thông báo desktop (chỉ hiện tên người gửi, không hiện nội dung)")
         self.sound = QCheckBox("Âm thanh khi có tin đến")
-        self.tray = QCheckBox("Đóng cửa sổ thì thu nhỏ vào system tray (vẫn online)")
-        for w, key in ((self.notif, "notifications"), (self.sound, "sound"), (self.tray, "tray")):
+        for w, key in ((self.notif, "notifications"), (self.sound, "sound")):
             w.setChecked(s[key] == "1")
             w.toggled.connect(lambda on, k=key: self.app.save_setting(k, "1" if on else "0"))
             cv.addWidget(w)
-        cv.addWidget(label("Khi bật tray: nút X chỉ ẩn cửa sổ. Muốn tắt hẳn dùng chuột phải biểu tượng tray → Thoát.",
-                           "small", wrap=True))
         wv.addWidget(c)
 
         # ---- lưu trữ ----
@@ -139,11 +127,6 @@ class SettingsPage(QWidget):
             self.net_labels[key] = lab
             self.net.addRow(label(key, "muted"), lab)
         cv.addLayout(self.net)
-        self.mic, self.spk = QComboBox(), QComboBox()
-        af = QFormLayout()
-        af.addRow(label("Microphone", "muted"), self.mic)
-        af.addRow(label("Loa", "muted"), self.spk)
-        cv.addLayout(af)
         wv.addWidget(c)
 
         # ---- bảo mật tài khoản ----
@@ -166,8 +149,6 @@ class SettingsPage(QWidget):
         cv.addLayout(prow)
         wv.addWidget(c)
 
-        b_av.clicked.connect(self.change_avatar)
-        b_av_rm.clicked.connect(lambda: self._set_avatar(None))
         b_name.clicked.connect(self.save_name)
         self.name.returnPressed.connect(self.save_name)
         self.status.currentIndexChanged.connect(self.save_status)
@@ -176,17 +157,13 @@ class SettingsPage(QWidget):
         b_dl_open.clicked.connect(self.open_dir)
         b_pw.clicked.connect(self.change_password)
         b_logout.clicked.connect(self.logout)
-        self.mic.currentIndexChanged.connect(lambda: self.save_device(self.mic, "audio_input", True))
-        self.spk.currentIndexChanged.connect(lambda: self.save_device(self.spk, "audio_output", False))
         self.refresh()
-        self.load_devices()
 
     # ---------- hiển thị ----------
     def refresh(self):
         with state.lock:
             me, folder = dict(state.me), state.download_dir
-        user = storage.get_user(me["user_id"]) or {}
-        self.avatar.set(me["name"], me["user_id"], image=user.get("avatar_path"))
+        self.avatar.set(me["name"], me["user_id"])
         self.status.blockSignals(True)
         self.status.setCurrentIndex(0 if me["status"] == "online" else 1)
         self.status.blockSignals(False)
@@ -201,22 +178,7 @@ class SettingsPage(QWidget):
         n["UDP discovery"].setText(str(state.UDP_PORT))
         n["Broadcast"].setText(self.app.broadcast)
         n["IP của máy"].setText(", ".join(discovery._local_ipv4s()) or "không tìm thấy")
-        n["Gọi thoại"].setText("Có (micro + loa)" if "voice" in me["caps"] else "Không (thiếu micro/loa)")
-
-    def load_devices(self):
-        ins, outs = voice.list_devices()
-        for combo, devs, key in ((self.mic, ins, "audio_input"), (self.spk, outs, "audio_output")):
-            combo.blockSignals(True)
-            combo.clear()
-            combo.addItem("Mặc định của hệ thống", "")
-            seen = set()
-            for _, name in devs:
-                if name not in seen:                       # Windows liệt kê 1 thiết bị qua nhiều host API
-                    seen.add(name)
-                    combo.addItem(name, name)
-            i = combo.findData(self.app.settings[key])
-            combo.setCurrentIndex(max(0, i))
-            combo.blockSignals(False)
+        n["Gọi thoại"].setText("Có (micro + loa mặc định của hệ thống)" if "voice" in me["caps"] else "Không (thiếu micro/loa)")
 
     def on_event(self, kind, data):
         pass
@@ -226,38 +188,6 @@ class SettingsPage(QWidget):
         self.refresh()
 
     # ---------- thao tác ----------
-    def change_avatar(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Chọn ảnh đại diện", "", "Ảnh (*.png *.jpg *.jpeg *.bmp *.gif)")
-        if not path:
-            return
-        reader = QImageReader(path)
-        size = reader.size()
-        if os.path.getsize(path) > AVATAR_MAX_BYTES or not size.isValid() or size.width() * size.height() > 4096 ** 2:
-            QMessageBox.warning(self, "Avatar", "Ảnh không hợp lệ hoặc quá lớn (tối đa 5 MB, 4096×4096).")
-            return
-        reader.setScaledSize(size.scaled(QSize(256, 256), Qt.KeepAspectRatioByExpanding))
-        img = reader.read()
-        if img.isNull():
-            QMessageBox.warning(self, "Avatar", "Không đọc được ảnh.")
-            return
-        folder = os.path.join(self.app.data_dir, "avatars")
-        os.makedirs(folder, exist_ok=True)
-        dest = os.path.join(folder, f"{self.app.user['user_id']}.png")
-        if not img.save(dest, "PNG"):
-            QMessageBox.warning(self, "Avatar", "Không lưu được ảnh.")
-            return
-        self._set_avatar(dest)
-
-    def _set_avatar(self, path):
-        try:
-            storage.update_user(self.app.user["user_id"], avatar_path=path)
-        except storage.StorageError as exc:
-            events.error("storage", exc)
-            return
-        self.avatar.pixmap = None
-        self.refresh()
-        self.main.refresh_me()
-
     def save_name(self):
         name = self.name.text().strip()
         if not protocol.valid_name(name):
@@ -304,23 +234,6 @@ class SettingsPage(QWidget):
             folder = state.download_dir
         os.makedirs(folder, exist_ok=True)
         gui_transfer.open_folder(folder)
-
-    def save_device(self, combo, key, inputs):
-        name = combo.currentData() or ""
-        self.app.save_setting(key, name)
-        idx = gui_app.audio_index(name, inputs)
-        if inputs:
-            voice.input_device = idx
-        else:
-            voice.output_device = idx
-        ok = voice.available()
-        with state.lock:                          # báo lại khả năng gọi thoại qua HELLO2
-            caps = [c for c in state.me["caps"] if c != "voice"] + (["voice"] if ok else [])
-            state.me["caps"] = caps
-        discovery.send_hello()
-        self.refresh()
-        if not ok:
-            QMessageBox.warning(self, "Âm thanh", "Thiết bị này không mở được ở 16 kHz mono. Gọi thoại bị tắt.")
 
     def change_password(self):
         if self.new_pw.text() != self.new_pw2.text():
