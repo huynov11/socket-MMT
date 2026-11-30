@@ -17,6 +17,7 @@ LanLink/
 ├── README.md · requirements.txt · .gitignore
 ├── src/
 │   ├── state.py          hằng số + dữ liệu runtime dùng chung + state.lock
+│   ├── secure.py         khóa nhóm, TLS-PSK cho TCP, ký HELLO2 (§11)
 │   ├── events.py         phát/nhận sự kiện (thay ui.out của V1)
 │   ├── protocol.py       đóng gói / đọc frame V2, kiểm tra dữ liệu, điểm móc inspector (tap)
 │   ├── discovery.py      UDP HELLO2, danh sách peer, timeout
@@ -35,29 +36,33 @@ LanLink/
 │   ├── gui_transfer.py   Trung tâm truyền file + thẻ file dùng chung với chat
 │   ├── gui_monitor.py · gui_inspector.py · gui_settings.py · gui_call.py
 │   └── test_*.py
-├── data/                 dữ liệu mỗi instance (lanlink.db, gui.ini, avatars/, downloads/) — gitignore
+├── data/                 dữ liệu mỗi instance (lanlink.db, gui.ini, avatars/, downloads/) + khóa nhóm data/lanlink.key — gitignore
 └── docs/  CONTRACT.md (V1) · CONTRACT_V2.md · LANLink_2.0_SCOPE.md · assets/
 ```
 `lanchat.py` và `ui.py` của V1 **bị bỏ** trên nhánh `v2` (CLI nằm ở tag `v1.0-cli`).
 
 **Chạy** (từ gốc repo):
 ```
-python src/gui_app.py --data data/huy [--port 5000] [--broadcast 127.255.255.255]
+python src/gui_app.py --data data/huy [--port 5000] [--broadcast 127.255.255.255] [--insecure]
+python src/gui_app.py --gen-key        # một lần cho cả nhóm: tạo data/lanlink.key rồi thoát
 ```
 - `--data`: thư mục dữ liệu riêng của instance (DB, file nhận, avatar). Khóa bằng `lanlink.lock`: 2 cửa sổ không dùng chung 1 thư mục.
 - Tên hiển thị và `user_id` lấy từ **tài khoản** (màn hình đăng nhập/đăng ký), không còn tham số `--name`.
 - `--port`: bỏ trống → lấy cổng trống đầu tiên từ 5000 (2 cửa sổ trên 1 máy không cần tự chọn cổng).
 - `--broadcast 127.255.255.255`: test nhiều cửa sổ trên 1 máy không có mạng.
 - Thư mục nhận file mặc định `downloads/` **tính theo `--data`** (ví dụ `data/huy/downloads`).
+- Khóa nhóm: `data/lanlink.key` ở gốc repo (chung cho mọi `--data`) hoặc biến môi trường `LANLINK_KEY`. Thiếu → hộp thoại báo lỗi, app dừng. `--insecure`: chạy không mã hóa, chỉ để chụp Wireshark (§11).
 
 **Ai import ai**
 ```
 gui_*.py      ──► mọi module bên dưới
 voice.py      ──► chat, protocol, storage, events, state
 monitor.py    ──► chat, protocol, events, state
-chat.py       ──► filetransfer (giao kết nối FILE2), protocol, storage, events, state
-filetransfer.py ──► protocol, storage, events, state
-discovery.py, inspector.py ──► protocol, events, state
+chat.py       ──► filetransfer (giao kết nối FILE2), protocol, secure, storage, events, state
+filetransfer.py ──► protocol, secure, storage, events, state
+discovery.py  ──► protocol, secure, events, state
+inspector.py  ──► protocol, events, state
+secure.py     ──► state
 auth.py       ──► protocol, storage
 storage.py, protocol.py ──► state (protocol chỉ lấy hằng số; storage không import file nào của dự án)
 events.py, state.py ──► (không import file nào của dự án)
@@ -76,8 +81,8 @@ Không có import vòng: `filetransfer` không import `chat`; `chat` gọi `moni
 
 ## 1. Môi trường & hằng số
 
-- Python 3.11. Thư viện ngoài (ghi trong `requirements.txt`): `PySide6==6.12.0` (GUI), `sounddevice==0.5.6` (micro/loa; thiếu thì vẫn chạy, chỉ tắt gọi thoại).
-- Thư viện chuẩn: `socket`, `threading`, `queue`, `sqlite3`, `uuid`, `hashlib`, `hmac`, `secrets`, `struct`, `time`, `os`, `argparse`.
+- Python 3.11+ **có TLS-PSK** trong `ssl` (`ssl.SSLContext.set_psk_server_callback`; kiểm tra: `python -c "import ssl; print(hasattr(ssl.SSLContext,'set_psk_server_callback'))"`; đã chạy trên 3.15.2, bản thấp nhất chưa kiểm chứng). Thư viện ngoài (ghi trong `requirements.txt`): `PySide6==6.12.0` (GUI), `sounddevice==0.5.6` (micro/loa; thiếu thì vẫn chạy, chỉ tắt gọi thoại).
+- Thư viện chuẩn: `socket`, `ssl`, `threading`, `queue`, `sqlite3`, `uuid`, `hashlib`, `hmac`, `secrets`, `struct`, `time`, `os`, `argparse`.
 
 | Hằng số | Giá trị | Ghi chú |
 |---|---|---|
@@ -101,6 +106,9 @@ Không có import vòng: `filetransfer` không import `chat`; `chat` gọi `moni
 | `AUDIO_FORMAT` | `pcm16le-16000-mono-20ms` | 320 mẫu = 640 byte mỗi khung |
 | `JITTER_PREBUFFER` / `JITTER_MAX` | 3 / 10 khung | 60 ms / 200 ms |
 | `DOWNLOAD_DIR` | `downloads/` | đề bài (tính theo `--data`) |
+| `HELLO_MAX_SKEW` | 30 s | `HELLO2` lệch giờ hơn mức này → bỏ (chống phát lại) |
+| `PREAUTH_TIMEOUT` | 3 s | bắt tay TLS + đọc loại frame đầu phải xong trong thời gian này (lấy `min` với `HEADER_TIMEOUT`) |
+| `MAX_PREAUTH_PER_IP` | 4 | kết nối chưa xác thực cùng lúc từ 1 IP; quá → đóng ngay |
 
 **Định danh**
 - `user_id`: UUID4 dạng chuẩn chữ thường có gạch, 36 ký tự. **Mọi dict và bảng đều lấy khóa theo `user_id`**, không theo tên, không theo IP. Tạo khi đăng ký tài khoản, không đổi khi đổi tên.
@@ -126,9 +134,11 @@ Không có import vòng: `filetransfer` không import `chat`; `chat` gọi `moni
 ## 3. UDP discovery
 
 ```
-HELLO2|<user_id>|<display_name>|<tcp_port>|<status>|<caps>|
-ví dụ: HELLO2|3f2b...-...|Huy|5001|online|chat,file,monitor,voice|
+HELLO2|<user_id>|<display_name>|<tcp_port>|<status>|<caps>|<timestamp>|<mac>|
+ví dụ: HELLO2|3f2b...-...|Huy|5001|online|chat,file,monitor,voice|1795897200|9f2c...(64 hex)|
+mac = HMAC-SHA256(khóa nhóm, mọi byte đứng trước mac, tính cả "<timestamp>|")
 ```
+- Nhận: `secure.verify_hello` kiểm tra `mac` (`hmac.compare_digest`) và `|giờ máy − timestamp| ≤ HELLO_MAX_SKEW` **trước** `protocol.parse_hello`; sai → bỏ im lặng. `--insecure`: gói chỉ có 6 trường đầu như cũ (hai chế độ không thấy nhau).
 - `caps`: token ASCII nối bằng `,` trong số `chat,file,monitor,voice`. `voice` chỉ có khi máy mở được micro + loa.
 - Gửi mỗi 3 s và **ngay khi** đổi status/tên/thiết bị âm thanh. Socket: `SO_REUSEADDR` + `SO_BROADCAST`. Broadcast mặc định gửi riêng qua từng card mạng (giữ cách V1).
 - Nhận: gói sai hoặc dài quá `MAX_DATAGRAM` → bỏ qua im lặng. IP lấy từ `recvfrom`, không tin IP trong gói. 1 peer nghe từ nhiều IP → giữ IP ổn định, ưu tiên IP cùng LAN.
@@ -140,8 +150,10 @@ ví dụ: HELLO2|3f2b...-...|Huy|5001|online|chat,file,monitor,voice|
 
 ## 4. TCP
 
+**Mọi kết nối TCP (chat và file) chạy trong TLS 1.3 với khóa chia sẻ trước (TLS-PSK).** Bên mở gọi `secure.wrap_client` ngay sau `create_connection` (trong hạn `CONNECT_TIMEOUT`); bên nhận gọi `secure.wrap_server` trong **worker**, không trong acceptor. Khóa sai → bắt tay thất bại (`ssl.SSLError`, lớp con của `OSError`) → đóng. Mọi frame dưới đây đi bên trong TLS.
+
 Frame đầu tiên của kết nối quyết định loại: `HI2` = chat, `FILE2` = file, khác → đóng.
-Worker đặt `HEADER_TIMEOUT` khi đọc frame đầu; acceptor không đọc gì, chỉ giao socket cho worker (tối đa `MAX_WORKERS`).
+Acceptor không đọc gì, chỉ giao socket cho worker (tối đa `MAX_WORKERS`, và tối đa `MAX_PREAUTH_PER_IP` kết nối **chưa xác thực** mỗi IP; quá → đóng ngay). Worker bắt tay TLS + đọc loại frame đầu trong `min(PREAUTH_TIMEOUT, HEADER_TIMEOUT)`, phần còn lại của frame đầu trong `HEADER_TIMEOUT`.
 
 ### 4.1 Kết nối chat (mỗi cặp peer một kết nối, hai chiều)
 ```
@@ -198,7 +210,7 @@ B → A   CALL_ACCEPT2|<call_id>|<udp_port của B>|<format>|      hoặc
 A → B   CALL_CANCEL2|<call_id>|                                 A hủy khi đang đổ chuông / hết 30 s
 ↔       CALL_END2|<call_id>|<reason>|                           hangup | lost | io_error | unsupported
 ```
-Âm thanh đi **UDP unicast** giữa 2 cổng động (không dùng 9999), mỗi gói 1 khung 20 ms:
+Âm thanh đi **UDP unicast** giữa 2 cổng động (không dùng 9999), mỗi gói 1 khung 20 ms. **Gói âm thanh KHÔNG mã hóa, KHÔNG xác thực** (nhóm quyết định bỏ qua; chỉ báo hiệu `CALL_*` được TLS bảo vệ):
 ```
 header 30 byte (struct "!2sBB16sIIH"): magic "LL" | version 1 | type 1 | call_id (16 byte) | seq | timestamp | payload_len
 payload 640 byte PCM16 little-endian, mono, 16 kHz
@@ -292,7 +304,11 @@ Inspector **không** làm protocol import nó: `protocol.tap = None`; khác `Non
 
 ### `gui_app.py`
 `run_bg(fn, *args, done=None)`: chạy trên thread lệnh; lỗi → `service_error`; `done(kết quả)` gọi lại trên thread GUI.
-`App.start_session(user)` / `stop_session()`: bật/tắt server TCP, discovery, inspector, monitor, voice theo thứ tự.
+`App.start_session(user)` / `stop_session()`: bật/tắt server TCP, discovery, inspector, monitor, voice theo thứ tự. Sau 15 s chưa thấy peer nào → `service_error` (`where="security"`) nhắc kiểm tra khóa / giờ / tường lửa.
+`security_problem(insecure)`: nạp khóa + `secure.enable`; trả câu lỗi hoặc `None` (gọi trong `main()` trước màn hình đăng nhập).
+
+### `secure.py`
+`gen_key(path=KEY_FILE)` (đã có → `FileExistsError`), `load_key(path=KEY_FILE) -> bytes | None` (sai định dạng → `ValueError`), `enable(key)` (Python thiếu TLS-PSK → `RuntimeError`), `disable()` (test), `enabled()`, `wrap_server(sock)`, `wrap_client(sock)`, `sign_hello(data) -> bytes`, `verify_hello(data) -> bytes | None`. Chưa `enable()` thì mọi hàm để dữ liệu đi nguyên.
 
 ---
 
@@ -324,10 +340,25 @@ Inspector **không** làm protocol import nó: `protocol.tap = None`; khác `Non
 | M5 | Monitor + Inspector | `test_monitor.py`, `test_gui.py` |
 | M6 | Auth, theme, settings, tray | `test_storage.py`, `test_gui.py` |
 | M7 | Voice | `test_voice.py`, `test_e2e.py` |
+| M8 | Bảo mật: TLS-PSK, ký HELLO2, giới hạn kết nối chưa xác thực | `test_secure.py`, `test_security.py`, `test_e2e.py` (có khóa) |
 | — | 2 instance thật, 2 tiến trình | `test_e2e.py` |
 
 ---
 
 ## 10. Không làm
 
-Server trung tâm, Internet/NAT, chat nhóm, video, gửi tiếp file bị đứt, mã hóa, hàng đợi tin khi peer offline, tương thích ngược với V1, CLI trên nhánh `v2`, sao lưu/khôi phục (P2), avatar hiển thị phía peer (chỉ avatar cục bộ; peer thấy chữ cái đầu).
+Server trung tâm, Internet/NAT, chat nhóm, video, gửi tiếp file bị đứt, mã hóa/xác thực **gói âm thanh**, khóa riêng cho từng người (cả nhóm chung 1 khóa), hàng đợi tin khi peer offline, tương thích ngược với V1, CLI trên nhánh `v2`, sao lưu/khôi phục (P2), avatar hiển thị phía peer (chỉ avatar cục bộ; peer thấy chữ cái đầu).
+
+---
+
+## 11. Bảo mật
+
+Thiết kế, lỗ hổng đã tìm thấy (kèm kết quả chạy thật) và giới hạn: `docs/bao-mat-thiet-ke-v2.md`.
+
+- **Khóa nhóm:** 32 byte ngẫu nhiên, `data/lanlink.key` (tạo bằng `--gen-key`, chép tay sang mọi máy; `data/` đã gitignore) hoặc `LANLINK_KEY` (64 hex). `gui_app` nạp khóa trước màn hình đăng nhập; thiếu/sai → dừng. Không bao giờ tự sinh khóa, không bao giờ tự lùi về không mã hóa; chỉ `--insecure` (người dùng tự bật, mọi máy cùng bật) mới tắt.
+- **TCP:** TLS 1.3 + PSK, không chứng chỉ (`CERT_NONE`, `check_hostname=False`), `num_tickets = 0` (bên đóng trước mà chưa đọc session ticket → Windows gửi RST, bên kia có thể mất dữ liệu cuối).
+- **UDP `HELLO2`:** `timestamp` + HMAC-SHA256 (§3).
+- **Chống quá tải:** §4 (`MAX_PREAUTH_PER_IP`, `PREAUTH_TIMEOUT`).
+- **Không bảo vệ:** gói âm thanh; người có khóa vẫn giả được người khác trong nhóm; metadata (ai nối ai, kích thước, thời điểm); dữ liệu lưu trên đĩa (`lanlink.db`).
+- **Inspector** đọc ở tầng frame (trước khi mã hóa) nên vẫn hiện frame dạng chữ; Wireshark mới thấy dữ liệu đã mã hóa.
+- Test: `test_secure.py` (hàm của `secure`), `test_security.py` (6 lỗ hổng phải bị chặn), `test_e2e.py` (2 tiến trình chạy có khóa).
