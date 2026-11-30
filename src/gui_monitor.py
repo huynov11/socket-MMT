@@ -1,13 +1,13 @@
 """gui_monitor.py - Network Monitor (mockup 05-monitor): RTT, biến động RTT, % probe timeout, thông lượng."""
 import collections
 
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 import chat
 import discovery
 import gui_app
 import secure
-from gui_widgets import LineChart, Metric, button, card, fmt_bps, label, page_header, repolish
+from gui_widgets import ComboBox, LineChart, Metric, button, card, fmt_bps, label, page_header, repolish
 
 HISTORY = 60          # số mẫu (giây) trên biểu đồ
 
@@ -24,7 +24,7 @@ class MonitorPage(QWidget):
         self.sec_pill.setObjectName("secPill")
         self.sec_pill.setProperty("insecure", not secure.enabled())
         repolish(self.sec_pill)
-        self.peer = QComboBox()
+        self.peer = ComboBox()
         self.peer.setMinimumWidth(240)
         self.pause = button("Tạm dừng")
         self.pause.setCheckable(True)

@@ -1,7 +1,7 @@
 """
 gui_main.py - Cửa sổ chính Hybrid Zalo + Telegram (4 cột):
 1. Navigation Rail (68px kiểu Zalo PC, có nút đổi Sáng/Tối tức thì)
-2. Sidebar danh sách bạn bè (300px, tab gạch chân, banner bảo mật 15s)
+2. Sidebar danh sách bạn bè (300px, tab gạch chân, banner bảo mật 10s)
 3. Khung chat kiểu Telegram (nền họa tiết chìm ChatCanvas, bong bóng mượt, thanh soạn tin nổi)
 4. Panel thông tin hội thoại bên phải (276px, bật/tắt): Avatar, IP/Port, TLS 1.3, file đã chia sẻ.
 """
@@ -338,7 +338,7 @@ class ChatPage(QWidget):
         line.setStyleSheet("background: rgba(148,163,184,0.22); border: none;")
         sv.addWidget(line)
 
-        # Banner cảnh báo cố định sau 15s (bảo mật)
+        # Banner cảnh báo cố định sau 10s (bảo mật)
         self.alone_banner = QFrame()
         self.alone_banner.setObjectName("aloneBanner")
         ab = QVBoxLayout(self.alone_banner)
@@ -637,6 +637,8 @@ class ChatPage(QWidget):
             it = self.msgs.takeAt(0)
             if it.widget():
                 it.widget().deleteLater()
+        for c in self.cards.values():          # thẻ file nằm trong layout con nên vòng lặp trên không xóa được
+            c.deleteLater()
         self.rows, self.cards, self.last_day = {}, {}, None
         msgs = chat.history(self.pid, self.limit)
         more = len(msgs) == self.limit
@@ -900,7 +902,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.app = app
         self.owner = app.user["user_id"]
-        self.offers, self.call_dlg, self._tray_hint_shown = {}, None, False
+        self.offers, self.call_dlg = {}, None
         self.setWindowTitle(f"LANLink — {app.user['display_name']}")
         self.resize(1320, 820)
         self.setMinimumSize(1020, 640)
@@ -1064,11 +1066,10 @@ class MainWindow(QMainWindow):
     def refresh_me(self):
         with state.lock:
             me = dict(state.me)
-        user = storage.get_user(self.owner) or {}
         self.me_name.setText(me["name"])
         token, text = PRESENCE[me["status"]]
         self.me_status.setText(f"● {text}")
-        self.me_avatar.set(me["name"], me["user_id"], dot=token, image=user.get("avatar_path"))
+        self.me_avatar.set(me["name"], me["user_id"], dot=token)
         self.setWindowTitle(f"LANLink — {me['name']}")
 
     def refresh_status(self):
@@ -1171,20 +1172,9 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def closeEvent(self, e):
-        if self.app.quitting or self.app.main_win is not self:
-            e.accept()
-            return
-        if self.app.settings.get("tray") == "1" and self.tray is not None:
-            e.ignore()
-            self.hide()
-            self.update_current()
-            if not self._tray_hint_shown:
-                self._tray_hint_shown = True
-                self.tray.showMessage("LANLink vẫn đang chạy", "Bạn vẫn online và nhận tin. "
-                                      "Chuột phải biểu tượng → Thoát để tắt hẳn.", QIcon(logo_pixmap(64)), 4000)
-            return
         e.accept()
-        self.app.quit()
+        if not self.app.quitting and self.app.main_win is self:
+            self.app.quit()
 
     def shutdown(self):
         try:

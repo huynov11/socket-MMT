@@ -3,13 +3,13 @@ import time
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QHBoxLayout, QHeaderView,
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QHBoxLayout, QHeaderView,
                                QLineEdit, QSplitter, QTableView, QVBoxLayout, QWidget)
 
 import gui_theme
 import inspector
 import state
-from gui_widgets import button, card, label, page_header
+from gui_widgets import ComboBox, button, card, label, page_header
 
 COLUMNS = ("TIME", "TRANSPORT", "DIR", "PEER / ENDPOINT", "FRAME", "BYTES", "PREVIEW")
 
@@ -112,7 +112,7 @@ class InspectorPage(QWidget):
             b.clicked.connect(lambda _=False, t=value: self.model.set_filter(transport=t))
             group.addButton(b)
             bh.addWidget(b)
-        self.dir = QComboBox()
+        self.dir = ComboBox()
         self.dir.addItem("TX + RX", None)
         self.dir.addItem("Chỉ TX", "TX")
         self.dir.addItem("Chỉ RX", "RX")

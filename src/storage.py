@@ -86,10 +86,7 @@ DEFAULT_SETTINGS = {
     "download_dir": "downloads",
     "notifications": "1",
     "sound": "1",
-    "tray": "0",
     "show_payload": "0",
-    "audio_input": "",
-    "audio_output": "",
 }
 
 # Không ghi đè trạng thái "tốt hơn" bằng trạng thái "kém hơn" (ACK2 có thể tới trước khi kịp đánh "sent").
@@ -173,7 +170,7 @@ def get_user(user_id):
 
 
 def update_user(user_id, **fields):
-    allowed = {"display_name", "avatar_path", "password_hash"}
+    allowed = {"display_name", "password_hash"}
     for k, v in fields.items():
         if k not in allowed:
             raise ValueError(k)

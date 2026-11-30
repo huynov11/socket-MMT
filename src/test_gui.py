@@ -12,9 +12,10 @@ import threading
 import time
 import uuid
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QComboBox, QMessageBox, QScrollArea
 
 import chat
 import gui_app
@@ -272,6 +273,11 @@ pump(lambda: any(r.t["name"] == "baocao.pdf" and r.t["status"] == "completed" fo
 assert tp.m_done.value.text() == "2"
 mw.go(1)
 shot("03-transfer")
+for _ in range(2):                                                         # vẽ lại / đổi cuộc chat: thẻ file cũ phải bị xóa
+    cp.render()
+QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+n_cards = len(cp.findChildren(gui_transfer.TransferRow))
+assert cp.cards and n_cards == len(cp.cards), f"còn sót thẻ file cũ: {n_cards} thẻ, cần {len(cp.cards)}"
 
 # --- 10. lỗi kiểm tra ngay: file không tồn tại -> hộp thoại cảnh báo, không crash ---
 shown = []
@@ -316,6 +322,10 @@ pudp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 pudp.bind(("127.0.0.1", 0))
 peer.frame(protocol.encode_call_offer(cid, pudp.getsockname()[1], state.AUDIO_FORMAT))
 pump(lambda: mw.call_dlg is not None and mw.call_dlg.isVisible() and mw.call_dlg.b_accept.isVisible(), "chuông")
+assert mw.call_dlg.ring_bar.isVisible() and mw.call_dlg.ring_bar.maximum() == state.CALL_RING_TIMEOUT
+assert mw.call_dlg.ring_lbl.text() in ("Tự từ chối sau 30 giây", "Tự từ chối sau 29 giây"), mw.call_dlg.ring_lbl.text()
+if SHOTS:
+    mw.call_dlg.grab().save(os.path.join(SHOTS, "07-call-ringing.png"))
 mw.call_dlg.b_accept.click()
 pump(lambda: any(f[0] == "CALL_ACCEPT2" for f in peer.calls), "peer phải nhận CALL_ACCEPT2")
 my_port = next(f for f in peer.calls if f[0] == "CALL_ACCEPT2")[2]
@@ -326,10 +336,26 @@ for seq in range(40):
 pump(lambda: "nhận" in mw.call_dlg.stats.text() and mw.call_dlg.timer_lbl.text().startswith("00:"), "thống kê gọi")
 if SHOTS:
     mw.call_dlg.grab().save(os.path.join(SHOTS, "07-call.png"))
+assert not mw.call_dlg.ring_bar.isVisible() and not mw.call_dlg.ring_lbl.isVisible()     # đã nghe máy: hết đếm ngược
 mw.call_dlg.b_end.click()
 pump(lambda: any(f[0] == "CALL_END2" for f in peer.calls), "peer phải nhận CALL_END2")
 pump(lambda: voice.current() is None and "kết thúc" in mw.call_dlg.state.text(), "hộp thoại báo kết thúc")
 pudp.close()
+
+# --- 13b. không ai bắt máy: đếm ngược rồi tự ngắt, cả khi nhận lẫn khi gọi ---
+state.CALL_RING_TIMEOUT = 2
+cid = str(uuid.uuid4())
+peer.frame(protocol.encode_call_offer(cid, 40000, state.AUDIO_FORMAT))
+pump(lambda: mw.call_dlg.ring_lbl.text() == "Tự từ chối sau 2 giây", "đếm ngược bắt đầu từ 2")
+pump(lambda: mw.call_dlg.ring_lbl.text() == "Tự từ chối sau 1 giây", "đếm ngược phải giảm")
+pump(lambda: ("CALL_REJECT2", cid, "timeout") in peer.calls, "hết giờ phải báo bên gọi", 4)
+pump(lambda: voice.current() is None and mw.call_dlg.state.text() == "Cuộc gọi nhỡ", "bên nhận phải thấy cuộc gọi nhỡ")
+assert not mw.call_dlg.ring_bar.isVisible()
+cid = voice.call(peer.uid)
+pump(lambda: mw.call_dlg.ring_lbl.isVisible() and mw.call_dlg.ring_lbl.text().startswith("Tự hủy sau"), "bên gọi đếm ngược")
+pump(lambda: ("CALL_CANCEL2", cid) in peer.calls, "hết giờ phải hủy cuộc gọi", 4)
+pump(lambda: voice.current() is None and mw.call_dlg.state.text() == "Không ai bắt máy", "bên gọi phải thấy không ai bắt máy")
+state.CALL_RING_TIMEOUT = 30
 n = len(cp.rows)
 peer.say("sau cuộc gọi")                       # vẫn đang xem chat (hộp thoại gọi còn trên màn hình) -> không tính chưa đọc
 pump(lambda: len(cp.rows) == n + 1, "tin sau cuộc gọi")
@@ -351,6 +377,27 @@ QMessageBox.warning = orig_warning
 with state.lock:
     assert state.me["name"] == "Huy Trương"
 shot("04-settings")
+settle()
+bar = sp.findChild(QScrollArea).verticalScrollBar()
+assert bar.maximum() > 0
+combos = mw.findChildren(QComboBox)                                        # Cài đặt, Monitor, Inspector
+assert sum(cb.count() > 1 for cb in combos) >= 3
+for cb in combos:                                                          # lăn chuột không được đổi lựa chọn
+    for delta in (-120, 120):
+        before_i = cb.currentIndex()
+        pos = QPointF(cb.rect().center())
+        QApplication.sendEvent(cb, QWheelEvent(pos, QPointF(cb.mapToGlobal(pos.toPoint())), QPoint(), QPoint(0, delta),
+                                               Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+        assert cb.currentIndex() == before_i, f"lăn chuột đổi dropdown: {cb.itemText(before_i)} -> {cb.currentText()}"
+bar.setValue(0)
+before_i = sp.theme.currentIndex()
+QTest.wheelEvent(mw.windowHandle(), QPointF(sp.theme.mapTo(mw, sp.theme.rect().center())), QPoint(0, -120))   # qua cửa sổ như chuột thật
+pump(lambda: bar.value() > 0, "lăn chuột trên dropdown phải cuộn trang Cài đặt")
+assert sp.theme.currentIndex() == before_i
+bar.setValue(bar.maximum())
+shot("04-settings-cuoi")
+bar.setValue(0)
+assert len(sp.findChildren(QComboBox)) == 2                                # chỉ còn trạng thái + chủ đề (không chọn micro/loa)
 sp.theme.setCurrentIndex(1)
 assert gui_theme.name == "light" and storage.get_settings(mw.owner)["theme"] == "light"
 for i, page in enumerate(("02-chat", "03-transfer", "05-monitor", "06-inspector", "04-settings")):
@@ -414,8 +461,8 @@ state.PEER_TIMEOUT = 1
 pump(lambda: not cp.input.isEnabled() and "offline" in cp.banner.text(), "peer offline phải khóa composer", 6)
 state.PEER_TIMEOUT = 10
 
-app.quit()
-assert chat._srv is None and not storage.is_open()
+mw.close()                                                                 # nút X thoát hẳn, không ẩn xuống khay
+assert app.quitting and chat._srv is None and not storage.is_open()
 
 # --- 18. chạy đúng kiểu người dùng: `python gui_app.py` (file là __main__), đăng ký -> vào cửa sổ chính ---
 import subprocess  # noqa: E402

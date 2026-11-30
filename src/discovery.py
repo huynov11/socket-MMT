@@ -105,6 +105,23 @@ def send_hello():
     elif str(error) != _last_send_error:              # mỗi loại lỗi chỉ báo 1 lần
         _last_send_error = str(error)
         events.error("discovery", f"Không gửi được broadcast: {error}")
+    if not _broadcast.startswith("127."):             # 127.x: chế độ thử trên 1 máy, không gửi ra ngoài
+        _send_direct(msg)
+
+
+def _send_direct(msg):
+    """Gửi thêm HELLO2 thẳng tới từng peer đã thấy, vì mạng có thể làm mất broadcast ở một chiều.
+    Chỉ gửi theo nhịp 3 s, không trả lời ngay khi nhận HELLO2 (2 máy sẽ trả lời nhau mãi)."""
+    with state.lock:
+        ips = {p["ip"] for p in state.peers.values()} - {_broadcast}
+    s = _udp_socket()
+    for ip in ips:
+        try:
+            s.sendto(msg, (ip, state.UDP_PORT))
+            protocol.note("UDP", "TX", (ip, state.UDP_PORT), msg)
+        except OSError:
+            pass                                      # máy này vừa rời mạng: vẫn gửi cho các máy còn lại
+    s.close()
 
 
 def _broadcaster(stop):
@@ -196,7 +213,7 @@ def remove_expired(now=None):
 
 
 def _reaper(stop):
-    while not stop.wait(1):
+    while not stop.wait(0.2):            # quét dày để báo offline sát mốc PEER_TIMEOUT
         remove_expired()
 
 

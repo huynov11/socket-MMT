@@ -1,4 +1,5 @@
 """gui_call.py - Hộp thoại cuộc gọi thoại (mockup 07-voice): đổ chuông, đang gọi, kết thúc."""
+import math
 import time
 
 from PySide6.QtCore import Qt, QTimer
@@ -7,12 +8,14 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QProgressBar, QVBoxLayout
 import gui_app
 import gui_transfer
 import secure
+import state
 import voice
 from gui_widgets import Avatar, button, fmt_duration, label, plain_label, repolish
 
 END_TEXT = {"hangup": "Cuộc gọi đã kết thúc", "rejected": "Bên kia từ chối", "busy": "Bên kia đang bận",
             "timeout": "Không ai bắt máy", "cancelled": "Đã hủy cuộc gọi", "lost": "Mất kết nối",
             "unsupported": "Máy bên kia không hỗ trợ gọi thoại", "io_error": "Lỗi micro/loa"}
+RING_TEXT = {"ringing_in": "Tự từ chối", "ringing_out": "Tự hủy"}
 
 
 class CallDialog(QDialog):
@@ -50,6 +53,12 @@ class CallDialog(QDialog):
         self.timer_lbl = label("", "big")
         self.timer_lbl.setAlignment(Qt.AlignCenter)
         v.addWidget(self.timer_lbl)
+        self.ring_bar = QProgressBar()
+        self.ring_bar.setTextVisible(False)
+        v.addWidget(self.ring_bar)
+        self.ring_lbl = label("", "small")
+        self.ring_lbl.setAlignment(Qt.AlignCenter)
+        v.addWidget(self.ring_lbl)
         self.bars = {}
         for key, text in (("level_in", "Micro"), ("level_out", "Loa")):
             row = QHBoxLayout()
@@ -102,9 +111,14 @@ class CallDialog(QDialog):
         self.avatar.set(name, c["peer_id"])
         st = c["state"]
         self.close_timer.stop()
+        missed = c["dir"] == "in" and c["reason"] in ("timeout", "cancelled")   # 2 máy hết giờ gần như cùng lúc
         self.state.setText({"ringing_out": "Đang gọi…", "ringing_in": "Cuộc gọi đến",
                             "active": "Đang trong cuộc gọi • UDP audio / TCP signaling",
-                            "ended": END_TEXT.get(c["reason"], f"Kết thúc ({c['reason']})")}[st])
+                            "ended": "Cuộc gọi nhỡ" if missed
+                            else END_TEXT.get(c["reason"], f"Kết thúc ({c['reason']})")}[st])
+        self.ring_bar.setRange(0, state.CALL_RING_TIMEOUT)
+        self.ring_bar.setVisible(st in RING_TEXT)
+        self.ring_lbl.setVisible(st in RING_TEXT)
         self.b_accept.setVisible(st == "ringing_in")
         self.b_mute.setVisible(st == "active")
         self.b_end.setText({"ringing_in": "Từ chối", "ringing_out": "Hủy", "ended": "Đóng"}.get(st, "Kết thúc"))
@@ -116,12 +130,13 @@ class CallDialog(QDialog):
             self.b_mute.setChecked(c["mute"])
             self.b_mute.setText("Bật micro" if c["mute"] else "Tắt micro")
             self.b_mute.blockSignals(False)
-            self.tick.start()
-        else:
+        elif st != "ended":
+            self.timer_lbl.setText("")
+            self.stats.setText("")
+        if st == "ended":
             self.tick.stop()
-            if st != "ended":
-                self.timer_lbl.setText("")
-                self.stats.setText("")
+        else:
+            self.tick.start()
         self._tick()
         if st == "ended":
             self.close_timer.start()
@@ -132,6 +147,12 @@ class CallDialog(QDialog):
         c = self.call
         if c and c["state"] == "active" and c["connected"]:
             self.timer_lbl.setText(fmt_duration(time.time() - c["connected"]))
+        elif c and c["state"] in RING_TEXT:          # chỉ hiển thị; voice.py mới là nơi tự ngắt khi hết giờ
+            left = max(0, math.ceil(state.CALL_RING_TIMEOUT - (time.time() - c["started"])))
+            self.ring_bar.setValue(left)
+            self.ring_bar.setProperty("warn", left <= 10)
+            repolish(self.ring_bar)
+            self.ring_lbl.setText(f"{RING_TEXT[c['state']]} sau {left} giây")
 
     def on_stats(self, s):
         if not self.call or s["id"] != self.call["id"]:

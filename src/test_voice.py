@@ -237,6 +237,25 @@ assert f[0] == "CALL_ACCEPT2" and f[1] == cid6
 assert next_call_frame(ps) == ("CALL_END2", cid6, "lost")
 state.MEDIA_IDLE_TIMEOUT = 5
 
+# --- 9b. cuộc gọi bị ngắt đúng lúc đang mở micro -> micro phải được tắt ---
+class EndWhileOpeningIO(FakeIO):
+    def start(self, on_capture, pull):
+        voice.hangup()
+        super().start(on_capture, pull)
+
+
+voice.audio_factory = EndWhileOpeningIO
+cid6b = new_id()
+protocol.send(ps, protocol.encode_call_offer(cid6b, pudp.getsockname()[1], state.AUDIO_FORMAT))
+wait(lambda: state_is("ringing_in"), "ringing_in")
+voice.accept()
+voice.audio_factory = FakeIO
+assert next_call_frame(ps)[0] == "CALL_ACCEPT2" and next_call_frame(ps) == ("CALL_END2", cid6b, "hangup")
+assert voice.current() is None and not FakeIO.instances[-1].running, "cuộc gọi đã kết thúc mà micro vẫn mở"
+n_io = len(FakeIO.instances)
+voice._start_media(voice._new(new_id(), PEER, "in", "ended"))          # hết giờ trước khi kịp mở -> không mở micro
+assert len(FakeIO.instances) == n_io and voice.current() is None
+
 # --- 10. mất kết nối chat giữa cuộc gọi -> kết thúc ---
 cid7 = new_id()
 protocol.send(ps, protocol.encode_call_offer(cid7, pudp.getsockname()[1], state.AUDIO_FORMAT))

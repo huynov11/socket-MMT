@@ -1,5 +1,6 @@
 """Test discovery.py V2. Chạy từ gốc repo: python src/test_discovery.py"""
 import socket
+import threading
 import time
 import uuid
 
@@ -80,6 +81,77 @@ discovery.remove_expired(now + state.PEER_TIMEOUT - 1)
 assert len(discovery.list_peers()) == 2
 discovery.remove_expired(now + state.PEER_TIMEOUT + 1)
 assert discovery.list_peers() == [] and len(kinds("peer_offline", A)) == 1
+
+# thread quét phải báo offline sát mốc PEER_TIMEOUT (đề: 10 s), không trễ thêm cả giây
+discovery.handle_packet(hello(A), "10.0.0.5")
+with state.lock:
+    state.peers[A]["last_seen"] = time.monotonic() - state.PEER_TIMEOUT + 0.1      # còn 0,1 s là hết hạn
+reaper_stop, t0 = threading.Event(), time.monotonic()
+threading.Thread(target=discovery._reaper, args=(reaper_stop,), daemon=True).start()
+wait(lambda: len(kinds("peer_offline", A)) == 2, "thread quét phải báo offline")
+late = time.monotonic() - t0 - 0.1
+reaper_stop.set()
+assert 0 <= late < 0.6, f"báo offline trễ {late:.2f} s so với PEER_TIMEOUT"
+
+# ---------- 7b. mạng làm mất broadcast của mình: peer đã thấy vẫn nhận HELLO2 gửi thẳng (3 máy) ----------
+class LostBroadcast:
+    """Socket UDP thật, nhưng mọi gói broadcast đều mất trên đường đi."""
+
+    def __init__(self):
+        self.s = real_udp_socket()
+
+    def sendto(self, data, addr):
+        if addr[0].endswith(".255"):
+            return len(data)
+        if addr[0] == "192.0.2.1":                                   # 1 peer lỗi không được chặn các peer khác
+            raise OSError("không có đường tới máy này")
+        return self.s.sendto(data, addr)
+
+    def bind(self, addr):
+        pass
+
+    def close(self):
+        self.s.close()
+
+
+def received(sock):
+    n = 0
+    while True:
+        try:
+            data = sock.recv(2048)
+        except socket.timeout:
+            return n
+        assert protocol.parse_hello(data)["user_id"] == ME
+        n += 1
+
+
+real_port, real_udp_socket = state.UDP_PORT, discovery._udp_socket
+nam = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+nam.bind(("127.0.0.2", 0))
+state.UDP_PORT = nam.getsockname()[1]
+hoang = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+hoang.bind(("127.0.0.3", state.UDP_PORT))
+for sock in (nam, hoang):
+    sock.settimeout(0.3)
+discovery._udp_socket = LostBroadcast
+discovery.send_hello()
+assert (received(nam), received(hoang)) == (0, 0)                    # chưa thấy ai: chỉ có broadcast (đã mất)
+NAM, HOANG, LOI = new_id(), new_id(), new_id()
+discovery.handle_packet(hello(LOI, name="Lỗi"), "192.0.2.1")
+discovery.handle_packet(hello(NAM, name="Nam"), "127.0.0.2")
+discovery.handle_packet(hello(HOANG, name="Hoàng"), "127.0.0.3")
+assert (received(nam), received(hoang)) == (0, 0)                    # nhận HELLO2 không trả lời ngay (tránh vòng lặp vô tận)
+discovery.send_hello()
+assert (received(nam), received(hoang)) == (1, 1), "broadcast mất thì peer đã thấy phải nhận HELLO2 gửi thẳng"
+discovery._broadcast = "127.255.255.255"                             # chế độ thử trên 1 máy: không gửi ra ngoài
+discovery.send_hello()
+assert (received(nam), received(hoang)) == (0, 0)
+discovery._broadcast = discovery.DEFAULT_BROADCAST
+discovery._udp_socket, state.UDP_PORT = real_udp_socket, real_port
+nam.close()
+hoang.close()
+discovery.remove_expired(time.monotonic() + state.PEER_TIMEOUT + 1)
+assert discovery.list_peers() == []
 
 # ---------- 8. set_status/set_name kiểm tra đầu vào ----------
 for bad in ("busy", ""):
