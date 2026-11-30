@@ -1,116 +1,120 @@
-"""
-test_discovery.py (A) - Kiểm thử phần discovery.  Chạy từ gốc repo:
-    python src/test_discovery.py
-
-Phần 1 test từng hàm, không cần mạng.
-Phần 2 chạy thật discovery trên loopback (127.255.255.255) và gửi gói HELLO vào cổng 9999.
-"""
+"""Test discovery.py V2. Chạy từ gốc repo: python src/test_discovery.py"""
 import socket
 import time
+import uuid
 
 import discovery
+import events
+import protocol
 import state
-import ui
 
-printed = []
-ui.out = lambda text: printed.append(text)      # bắt mọi thông báo thay vì in ra màn hình
-
-passed = 0
+log = []
+events.subscribe(lambda kind, data: log.append((kind, data)))
 
 
-def check(cond, what):
-    global passed
-    if not cond:
-        raise AssertionError(what)
-    passed += 1
+def new_id():
+    return str(uuid.uuid4())
 
 
-def reset(name="Me", port=5000):
-    with state.lock:
-        state.me.update(name=name, port=port, status="online")
-        state.peers.clear()
-        state.last_list = []
-    discovery._seen_ips.clear()
-    discovery._warned_dupes.clear()
-    printed.clear()
+def wait(cond, what, timeout=5):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return
+        time.sleep(0.05)
+    raise AssertionError(what)
 
 
-# ---------------------------------------------------------------- 1. kiểm tra gói HELLO
-check(discovery._parse_hello(b"HELLO|Quan|5000|online") == ("Quan", 5000, "online"), "gói hợp lệ")
-check(discovery._parse_hello("HELLO|Bé Na|5001|away".encode()) == ("Bé Na", 5001, "away"), "tên tiếng Việt")
-for junk in [b"\xff\xfe", b"HELLO|x", b"HELLO|a|5000|online|extra", b"HI|a|5000|online",
-             b"HELLO||5000|online", b"HELLO|" + b"a" * 33 + b"|5000|online",
-             b"HELLO|a|0|online", b"HELLO|a|65536|online", b"HELLO|a|-1|online", b"HELLO|a|50a0|online",
-             "HELLO|a|５０００|online".encode(), b"HELLO|a|5000|busy", b"HELLO|a|5000|"]:
-    check(discovery._parse_hello(junk) is None, f"gói rác phải bị bỏ: {junk!r}")
-check(discovery.valid_name("Quan") and not discovery.valid_name("a|b") and not discovery.valid_name("a\nb")
-      and not discovery.valid_name("") and not discovery.valid_name("x" * 33), "valid_name")
+def kinds(kind, peer):
+    return [d for k, d in log if k == kind and d.get("peer_id") == peer]
 
-# ---------------------------------------------------------------- 2. nhận gói, trùng tên, đổi trạng thái
-reset(name="Me", port=5000)
-discovery._handle_packet(b"HELLO|Me|5000|online", "10.0.0.1")
-check("Me" not in state.peers and printed == [], "bỏ qua gói của chính mình")
-discovery._handle_packet(b"HELLO|Me|6000|online", "10.0.0.2")
-discovery._handle_packet(b"HELLO|Me|6000|online", "10.0.0.2")
-check(printed == ["[!] Tên Me bị trùng"], "trùng tên khác port chỉ cảnh báo 1 lần")
-check("Me" not in state.peers, "người trùng tên không được thêm vào peers")
 
-printed.clear()
-discovery._handle_packet(b"HELLO|Minh|5002|online", "10.0.0.5")
-check(printed == ["[*] Minh is online"], "báo người mới online")
-discovery._handle_packet(b"HELLO|Minh|5002|away", "10.0.0.5")
-check(printed[-1] == "[*] Minh is now away" and state.peers["Minh"]["status"] == "away", "đổi trạng thái")
-
-# ---------------------------------------------------------------- 3. list_peers / get_peer
-reset()
-now = time.time()
+ME, A, B = new_id(), new_id(), new_id()
 with state.lock:
-    for n, ip in [("minh", "10.0.0.5"), ("Huy", "10.0.0.6"), ("An", "10.0.0.7")]:
-        state.peers[n] = {"ip": ip, "port": 5000, "status": "online", "last_seen": now}
-lst = discovery.list_peers()
-check([p["name"] for p in lst] == ["An", "Huy", "minh"] and state.last_list == ["An", "Huy", "minh"],
-      "list_peers sắp theo tên, cập nhật last_list")
-check(discovery.get_peer("2")["name"] == "Huy", "get_peer theo số thứ tự")
-check(discovery.get_peer("MINH")["name"] == "minh", "get_peer theo tên không phân biệt hoa thường")
-check(discovery.get_peer("9") is None and discovery.get_peer("Zzz") is None, "không tìm thấy -> None")
-p = discovery.get_peer("An")
-p["ip"] = "1.2.3.4"
-check(state.peers["An"]["ip"] == "10.0.0.7", "get_peer trả về bản copy")
-check(set(p) == {"name", "ip", "port", "status"}, "get_peer đúng các trường CONTRACT")
+    state.me.update(user_id=ME, name="Huy", port=5001, status="online", caps=["chat", "file"])
 
-# ---------------------------------------------------------------- 4. timeout 10 giây
-printed.clear()
-with state.lock:
-    state.peers["Huy"]["last_seen"] = now - state.PEER_TIMEOUT - 1
-discovery._remove_expired(now)
-check("Huy" not in state.peers and printed == ["[*] Huy went offline"], "quá 10 giây -> offline")
-discovery._remove_expired(now)
-check(printed == ["[*] Huy went offline"], "không báo offline 2 lần")
+hello = lambda uid, name="An", port=5002, status="online", caps=("chat",): \
+    protocol.encode_hello(uid, name, port, status, list(caps))
 
-# ---------------------------------------------------------------- 5. chọn IP khi 1 người phát từ nhiều card mạng
-discovery._seen_ips["X"] = {"26.1.1.1": now, "192.168.1.9": now}
-check(discovery._choose_ip("X", "26.1.1.1", now, ["192.168.1.4"]) == "192.168.1.9", "ưu tiên IP cùng LAN")
-check(discovery._choose_ip("X", "192.168.1.9", now, ["192.168.1.4"]) == "192.168.1.9", "giữ IP ổn định")
+# ---------- 1. gói hợp lệ -> peer_online; gửi lại y hệt -> không báo lại ----------
+discovery.handle_packet(hello(A), "10.0.0.5")
+assert discovery.get_peer(A)["ip"] == "10.0.0.5" and len(kinds("peer_online", A)) == 1
+discovery.handle_packet(hello(A), "10.0.0.5")
+assert len(kinds("peer_updated", A)) == 0
 
-# ---------------------------------------------------------------- 6. set_status
+# ---------- 2. đổi status/tên/port -> peer_updated ----------
+discovery.handle_packet(hello(A, status="away"), "10.0.0.5")
+discovery.handle_packet(hello(A, name="An mới", status="away"), "10.0.0.5")
+assert discovery.get_peer(A)["status"] == "away" and discovery.get_peer(A)["name"] == "An mới"
+assert len(kinds("peer_updated", A)) == 2
+
+# ---------- 3. cùng tên khác ID -> 2 người khác nhau ----------
+discovery.handle_packet(hello(B, name="An mới"), "10.0.0.6")
+assert {p["user_id"] for p in discovery.list_peers()} == {A, B}
+
+# ---------- 4. gói của chính mình bỏ qua; trùng ID khác port -> cảnh báo 1 lần ----------
+discovery.handle_packet(hello(ME, name="Huy", port=5001), "10.0.0.1")
+assert discovery.get_peer(ME) is None and not [d for k, d in log if k == "service_error"]
+discovery.handle_packet(hello(ME, name="Huy", port=6000), "10.0.0.9")
+discovery.handle_packet(hello(ME, name="Huy", port=6000), "10.0.0.9")
+assert len([d for k, d in log if k == "service_error"]) == 1
+
+# ---------- 5. gói sai: bỏ qua im lặng ----------
+n = len(log)
+for junk in (b"", b"HELLO|An|5000|online", b"\xff\xfe", b"x" * 5000,
+             f"HELLO2|{new_id()}|a|b|online|chat|".encode(),
+             f"HELLO2|{new_id()}|An|5000|online|chat".encode()):
+    discovery.handle_packet(junk, "10.0.0.7")
+assert len(log) == n and len(discovery.list_peers()) == 2
+
+# ---------- 6. 1 peer nghe thấy từ 2 IP: giữ IP ổn định, ưu tiên cùng LAN ----------
+discovery._local_cache.update(time=time.monotonic(), ips=["192.168.1.10"])
+discovery.handle_packet(hello(B, name="An mới"), "192.168.1.20")     # cùng LAN với mình
+assert discovery.get_peer(B)["ip"] == "192.168.1.20"
+discovery.handle_packet(hello(B, name="An mới"), "10.0.0.6")         # IP khác LAN vẫn sống
+assert discovery.get_peer(B)["ip"] == "192.168.1.20"
+
+# ---------- 7. timeout 10 s -> peer_offline ----------
+now = time.monotonic()
+discovery.remove_expired(now + state.PEER_TIMEOUT - 1)
+assert len(discovery.list_peers()) == 2
+discovery.remove_expired(now + state.PEER_TIMEOUT + 1)
+assert discovery.list_peers() == [] and len(kinds("peer_offline", A)) == 1
+
+# ---------- 8. set_status/set_name kiểm tra đầu vào ----------
+for bad in ("busy", ""):
+    try:
+        discovery.set_status(bad)
+        raise AssertionError("status sai phải bị từ chối")
+    except ValueError:
+        pass
 try:
-    discovery.set_status("busy")
-    check(False, "status sai phải báo lỗi")
+    discovery.set_name("a|b")
+    raise AssertionError("tên sai phải bị từ chối")
 except ValueError:
-    passed += 1
-print(f"Phần 1 (không cần mạng): {passed} kiểm tra đạt")
+    pass
 
-# ---------------------------------------------------------------- 7. chạy thật trên loopback
-reset(name="Tester", port=5555)
+# ---------- 9. loopback thật: chạy discovery, nhận HELLO2 qua UDP, tự bỏ gói của mình ----------
+log.clear()
 discovery.start_discovery("127.255.255.255")
-time.sleep(0.5)
+C = new_id()
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-for pkt in [b"rac rac", b"HELLO|Ghost|7000|online"]:
-    s.sendto(pkt, ("127.255.255.255", state.UDP_PORT))
-time.sleep(1)
-check(discovery.get_peer("Ghost") is not None, "listener thật nhận được HELLO")
-check("[*] Ghost is online" in printed, "báo online qua ui.out")
-discovery.set_status("away")
-check(state.me["status"] == "away", "set_status đổi trạng thái của mình")
-print(f"Phần 2 (loopback thật): đạt. Tổng {passed} kiểm tra đều OK.")
+for _ in range(3):
+    s.sendto(hello(C, name="Cường", port=5003), ("127.255.255.255", state.UDP_PORT))
+    time.sleep(0.2)
+wait(lambda: discovery.get_peer(C) is not None, "phải nhận HELLO2 qua UDP thật")
+assert discovery.get_peer(ME) is None                                # broadcast của mình quay về: bỏ qua
+discovery.set_status("away")                                         # gửi ngay, không đợi 3 s
+assert state.me["status"] == "away"
+
+# ---------- 10. stop rồi start lại (đăng xuất / đăng nhập) ----------
+discovery.stop_discovery()
+time.sleep(1.2)
+discovery.start_discovery("127.255.255.255")
+s.sendto(hello(new_id(), name="Sau", port=5004), ("127.255.255.255", state.UDP_PORT))
+wait(lambda: any(p["name"] == "Sau" for p in discovery.list_peers()), "chạy lại discovery phải nghe tiếp")
+discovery.stop_discovery()
+s.close()
+
+print("test_discovery: OK")

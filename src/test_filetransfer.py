@@ -1,282 +1,256 @@
-# test_filetransfer.py: test cho filetransfer.py (người C)
-# Chạy: python -m unittest test_filetransfer -v
+"""Test filetransfer.py V2. Chạy từ gốc repo: python src/test_filetransfer.py"""
 import hashlib
 import os
 import socket
 import tempfile
 import threading
-import unittest
-from unittest.mock import Mock, patch
+import time
+import uuid
 
+import auth
+import chat
+import events
 import filetransfer
 import protocol
 import state
+import storage
+
+log = []
+answer = {"mode": True}                      # cách "người dùng" trả lời lời mời nhận file
 
 
-def feed(data):
-    """Tạo cặp socket nối sẵn. Một thread gửi `data` vào đầu a rồi đóng; trả về đầu b để đọc."""
-    a, b = socket.socketpair()
-
-    def writer():
-        with a:
-            a.sendall(data)
-
-    threading.Thread(target=writer, daemon=True).start()
-    return b
+def on_event(kind, data):
+    log.append((kind, data))
+    if kind == "file_offer" and answer["mode"] is not None:
+        filetransfer.answer_offer(data["transfer_id"], answer["mode"])
 
 
-def sha256(data):
-    return hashlib.sha256(data).hexdigest()
-class TestHandleIncomingFile(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self._old_dir = state.DOWNLOAD_DIR
-        state.DOWNLOAD_DIR = self.tmp.name
-
-    def tearDown(self):
-        state.DOWNLOAD_DIR = self._old_dir
-        self.tmp.cleanup()
-
-    def receive(self, header, body=b""):
-        with feed(header.encode("utf-8") + body) as sock:
-            filetransfer.handle_incoming_file(sock, ("127.0.0.1", 0))
-
-    def files(self):
-        return sorted(os.listdir(self.tmp.name))
-
-    def content(self, name):
-        with open(os.path.join(self.tmp.name, name), "rb") as f:
-            return f.read()
-    def test_1_empty_file(self):
-        self.receive("Minh|rong.txt|0|")
-        self.assertEqual(self.files(), ["rong.txt"])
-        self.assertEqual(self.content("rong.txt"), b"")
-
-    def test_2_big_file_sha256(self):
-        body = os.urandom(1_000_000)
-        self.receive(f"Minh|big.bin|{len(body)}|", body)
-        self.assertEqual(sha256(self.content("big.bin")), sha256(body))
-
-    def test_3_path_traversal(self):
-        self.receive("Minh|../x|1|", b"z")
-        self.assertEqual(self.files(), ["x"])
-
-    def test_4_duplicate_names(self):
-        for _ in range(3):
-            self.receive("Minh|a.txt|1|", b"z")
-        self.assertEqual(self.files(), ["a (1).txt", "a (2).txt", "a.txt"])
-
-    def test_5_bad_size(self):
-        with self.assertRaises(protocol.ProtocolError):
-            self.receive("Minh|a.txt|12a|")
-        self.assertEqual(self.files(), [])
-
-    def test_6_cut_midway(self):
-        with self.assertRaises(ConnectionError):
-            self.receive("Minh|a.txt|100|", b"0123456789")
-        self.assertEqual(self.files(), [])   
-    def test_13_same_name_concurrently(self):
-        barrier = threading.Barrier(2)
-        original_recv_exact = protocol.recv_exact
-        errors = []
-
-        def read_together(sock, n):
-            # Chờ cả hai lượt mở file tạm rồi mới đọc nội dung.
-            # Patch này cũng trúng read_until_bar (đọc header từng byte, n == 1),
-            # nên chỉ chờ ở lần đọc nội dung (n == 2).
-            if n > 1:
-                barrier.wait(timeout=5)
-            return original_recv_exact(sock, n)
-
-        def receiver(sender_name, body):
-            try:
-                self.receive(f"{sender_name}|a.txt|2|", body)
-            except Exception as e:
-                errors.append(f"{sender_name}: {type(e).__name__}: {e}")
-
-        threads = [
-            threading.Thread(
-                target=receiver, args=("Minh", b"AA"), daemon=True
-            ),
-            threading.Thread(
-                target=receiver, args=("Quan", b"BB"), daemon=True
-            ),
-        ]
-
-        with patch.object(
-            protocol, "recv_exact", side_effect=read_together
-        ):
-            for thread in threads:
-                thread.start()
-
-            for thread in threads:
-                thread.join(timeout=7)
-
-            self.assertTrue(
-                all(not thread.is_alive() for thread in threads),
-                "Có thread nhận chưa kết thúc",
-            )
-
-        self.assertEqual(errors, [], f"Lỗi khi nhận đồng thời: {errors}")
-        self.assertEqual(self.files(), ["a (1).txt", "a.txt"])
-        self.assertCountEqual(
-            [self.content(name) for name in self.files()],
-            [b"AA", b"BB"],
-        ) 
-
-    def test_14_stalled_sender_times_out(self):
-        # Gửi header + một phần nội dung rồi im lặng (không đóng kết nối).
-        a, b = socket.socketpair()
-        a.sendall(b"Minh|a.txt|100|0123")
-        try:
-            with patch.object(filetransfer, "RECV_TIMEOUT", 0.5), b:
-                with self.assertRaises(ConnectionError):
-                    filetransfer.handle_incoming_file(b, ("127.0.0.1", 0))
-        finally:
-            a.close()
-        self.assertEqual(self.files(), [])
-
-    def test_15_unsafe_filenames_are_cleaned(self):
-        cases = {
-            "evil.txt:stream": "evil.txt_stream",   # NTFS alternate data stream
-            "a\nb.txt": "a_b.txt",                  # xuống dòng
-            "CON.txt": "_CON.txt",                  # tên thiết bị Windows
-            "..\\..\\x.txt": "x.txt",               # đường dẫn kiểu Windows
-            "bad. ": "bad",                         # dấu chấm/khoảng trắng cuối
-        }
-        for sent, saved in cases.items():
-            self.receive(f"Minh|{sent}|1|", b"z")
-            self.assertIn(saved, self.files(), sent)
-
-    def test_16_dots_only_name_rejected(self):
-        with self.assertRaises(protocol.ProtocolError):
-            self.receive("Minh|..|1|", b"z")
-        self.assertEqual(self.files(), [])
-
-    def test_17_not_enough_disk_space(self):
-        with patch.object(filetransfer.shutil, "disk_usage", return_value=Mock(free=10)):
-            with self.assertRaises(protocol.ProtocolError):
-                self.receive("Minh|big.bin|100|", b"z" * 100)
-        self.assertEqual(self.files(), [])
-
-    def test_18_sender_name_cannot_inject_lines(self):
-        with patch.object(filetransfer.ui, "out") as out:
-            self.receive("Minh\n[*] Fake|a.txt|1|", b"z")
-        self.assertTrue(out.called)
-        for call in out.call_args_list:
-            self.assertNotIn("\n", call.args[0])
+events.subscribe(on_event)
 
 
-class TestSendFile(unittest.TestCase):
-    def check_send(self, name, body):
-        with tempfile.TemporaryDirectory() as folder:
-            path = os.path.join(folder, name)
-            with open(path, "wb") as f:
-                f.write(body)
+def new_id():
+    return str(uuid.uuid4())
 
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
-                server.bind(("127.0.0.1", 0))
-                server.listen(1)
-                server.settimeout(5)
 
-                peer = {
-                    "ip": "127.0.0.1",
-                    "port": server.getsockname()[1],
-                }
+def wait(cond, what, timeout=5):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return
+        time.sleep(0.02)
+    raise AssertionError(what)
 
-                with patch.dict(filetransfer.state.me, {"name": "Nam"}):
-                    sender = threading.Thread(
-                        target=filetransfer._send_worker,
-                        args=(peer, path, name),
-                        daemon=True,
-                    )
-                    sender.start()
 
-                    received = bytearray()
-                    try:
-                        conn, _ = server.accept()
-                        with conn:
-                            conn.settimeout(5)
-                            while True:
-                                chunk = conn.recv(state.CHUNK)
-                                if not chunk:
-                                    break
-                                received.extend(chunk)
-                    finally:
-                        sender.join(timeout=5)
+def status(tid):
+    with state.lock:
+        return state.transfers[tid]["status"]
 
-                    self.assertFalse(
-                        sender.is_alive(),
-                        "Thread gửi chưa kết thúc",
-                    )
 
-            fields = bytes(received).split(b"|", 4)
-            self.assertEqual(
-                len(fields), 5,
-                "Header không đủ các trường",
-            )
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
-            frame, sender_name, filename, size, content = fields
-            self.assertEqual(frame, b"FILE")
-            self.assertEqual(sender_name, b"Nam")
-            self.assertEqual(filename, name.encode("utf-8"))
-            self.assertEqual(size, str(len(body)).encode("ascii"))
-            self.assertEqual(len(content), len(body))
-            self.assertEqual(sha256(content), sha256(body))
 
-    def test_7_send_empty_file(self):
-        self.check_send("rong.txt", b"")
+def add_peer(uid, port=1):
+    with state.lock:
+        state.peers[uid] = {"name": "P" + uid[:4], "ip": "127.0.0.1", "port": port, "status": "online",
+                            "caps": ["chat", "file"], "last_seen": time.monotonic()}
+    storage.upsert_peer(ME, uid, "P" + uid[:4])
 
-    def test_8_send_big_file(self):
-        self.check_send("du_lieu.bin", os.urandom(1_000_000))   
-class TestSendFileValidation(unittest.TestCase):
-    def setUp(self):
-        self.out_patch = patch.object(filetransfer.ui, "out")
-        self.mock_out = self.out_patch.start()
-        self.addCleanup(self.out_patch.stop)
 
-        self.thread_patch = patch.object(filetransfer.threading, "Thread")
-        self.mock_thread = self.thread_patch.start()
-        self.addCleanup(self.thread_patch.stop)
+def offer(sender, name, size, tid=None):
+    """Giả làm người gửi: mở kết nối file tới mình và gửi FILE2."""
+    s = socket.create_connection(("127.0.0.1", MY_PORT), timeout=5)
+    tid = tid or new_id()
+    protocol.send(s, protocol.encode_file(sender, tid, name, size))
+    return s, tid
 
-    def assert_rejected(self, expected_message):
-        self.mock_out.assert_called_once()
-        message = self.mock_out.call_args.args[0]
-        self.assertIn(expected_message, message)
-        self.mock_thread.assert_not_called()
 
-    def test_9_missing_file(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = os.path.join(folder, "khong_ton_tai.txt")
-            filetransfer.send_file(path)
+def downloads():
+    return sorted(os.listdir(DL))
 
-        self.assert_rejected("Không tìm thấy file")
 
-    def test_10_no_current_peer(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = os.path.join(folder, "a.txt")
-            with open(path, "wb") as f:
-                f.write(b"hello")
+tmp = tempfile.mkdtemp(prefix="lanlink-ft-")
+DL = os.path.join(tmp, "downloads")
+storage.open_db(os.path.join(tmp, "db.sqlite"))
+ME = new_id()
+storage.create_user(ME, "me", auth.hash_password("matkhau123"), "Me")
+MY_PORT = free_port()
+with state.lock:
+    state.me.update(user_id=ME, name="Me", port=MY_PORT)
+    state.download_dir = DL
+chat.start_server(MY_PORT)
+S = new_id()
+add_peer(S)
 
-            with patch.object(
-                filetransfer.chat, "get_current", return_value=None
-            ):
-                filetransfer.send_file(path)
+# ================= NHẬN =================
+# --- 1. đồng ý -> nhận đủ, đổi tên từ .part, trả FILE_RESULT2 ok ---
+data = os.urandom(300_000)
+s, tid = offer(S, "báo cáo.pdf", len(data))
+assert protocol.read_file_reply(s) == ("FILE_ACCEPT2", tid)
+s.sendall(data)
+assert protocol.read_file_result(s) == (tid, "ok", "ok")
+s.close()
+wait(lambda: status(tid) == "completed", "phải completed")
+with open(os.path.join(DL, "báo cáo.pdf"), "rb") as f:
+    assert f.read() == data
+assert downloads() == ["báo cáo.pdf"]                       # không còn .part
+assert storage.load_transfers(ME)[-1]["status"] == "completed"
 
-        self.assert_rejected("Chưa chat với ai")
+# --- 2. trùng tên -> "tên (1).ext"; file rỗng vẫn nhận được ---
+s, tid = offer(S, "báo cáo.pdf", 0)
+assert protocol.read_file_reply(s)[0] == "FILE_ACCEPT2"
+assert protocol.read_file_result(s)[1] == "ok"
+s.close()
+wait(lambda: status(tid) == "completed", "file rỗng phải completed")
+assert downloads() == ["báo cáo (1).pdf", "báo cáo.pdf"]
+assert os.path.getsize(os.path.join(DL, "báo cáo (1).pdf")) == 0
 
-    def test_11_filename_contains_bar(self):
-        with patch.object(filetransfer.os.path, "isfile", return_value=True):
-            filetransfer.send_file("a|b.txt")
+# --- 3. từ chối / hết giờ / quá lớn / tên nguy hiểm / người lạ ---
+answer["mode"] = False
+s, tid = offer(S, "x.txt", 5)
+assert protocol.read_file_reply(s) == ("FILE_REJECT2", tid, "rejected")
+s.close()
+answer["mode"] = None
+state.ACCEPT_TIMEOUT = 1
+s, tid = offer(S, "x.txt", 5)
+assert protocol.read_file_reply(s) == ("FILE_REJECT2", tid, "timeout")
+s.close()
+state.ACCEPT_TIMEOUT = 30
+answer["mode"] = True
+n_offers = sum(1 for k, _ in log if k == "file_offer")
+for sender, name, size, reason in ((S, "x.bin", state.MAX_FILE_SIZE + 1, "too_large"),
+                                   (S, "../../x.txt", 1, "invalid"),
+                                   (S, "CON.txt", 1, "invalid"),
+                                   (S, "a:b", 1, "invalid"),
+                                   (S, "dot.", 1, "invalid"),
+                                   (new_id(), "ok.txt", 1, "invalid")):      # người gửi không có trong LAN
+    s, tid = offer(sender, name, size)
+    assert protocol.read_file_reply(s) == ("FILE_REJECT2", tid, reason), name
+    s.close()
+assert sum(1 for k, _ in log if k == "file_offer") == n_offers, "từ chối ngay, không hỏi người dùng"
+assert downloads() == ["báo cáo (1).pdf", "báo cáo.pdf"]
 
-        self.assert_rejected("Tên file không hợp lệ")
+# --- 4. người gửi đứt giữa chừng -> failed, xóa .part ---
+s, tid = offer(S, "dut.bin", 100_000)
+protocol.read_file_reply(s)
+s.sendall(b"x" * 1000)
+s.close()
+wait(lambda: status(tid) == "failed", "đứt giữa chừng phải failed")
+assert "dut.bin" not in downloads() and not [f for f in downloads() if f.endswith(".part")]
 
-    def test_12_filename_too_long(self):
-        name = "á" * 128 + ".txt"
+# --- 5. mình hủy khi đang nhận -> cancelled, xóa .part ---
+s, tid = offer(S, "huy.bin", 10_000_000)
+protocol.read_file_reply(s)
+s.sendall(b"x" * 100_000)
+wait(lambda: status(tid) == "transferring", "phải đang nhận")
+assert filetransfer.cancel(tid)
+wait(lambda: status(tid) == "cancelled", "hủy phải cancelled")
+s.close()
+assert not [f for f in downloads() if f.endswith(".part") or f == "huy.bin"]
 
-        with patch.object(filetransfer.os.path, "isfile", return_value=True):
-            filetransfer.send_file(name)
+# --- 6. 2 file cùng tên nhận cùng lúc -> 2 tên khác nhau ---
+socks = [offer(S, "cung.txt", 3) for _ in range(2)]
+for s, tid in socks:
+    protocol.read_file_reply(s)
+for s, tid in socks:
+    s.sendall(b"abc")
+for s, tid in socks:
+    assert protocol.read_file_result(s)[1] == "ok"
+    s.close()
+assert "cung.txt" in downloads() and "cung (1).txt" in downloads()
 
-        self.assert_rejected("Tên file không hợp lệ")
-if __name__ == "__main__":
-    unittest.main()
+# ================= GỬI =================
+src = os.path.join(tmp, "nguon.bin")
+blob = os.urandom(5_000_000)
+with open(src, "wb") as f:
+    f.write(blob)
+
+
+class FakeReceiver(threading.Thread):
+    """Người nhận giả: nghe TCP, đọc FILE2, làm theo `plan`."""
+
+    def __init__(self, plan):
+        super().__init__(daemon=True)
+        self.plan, self.srv = plan, socket.socket()
+        self.srv.bind(("127.0.0.1", 0))
+        self.srv.listen()
+        self.uid = new_id()
+        add_peer(self.uid, self.srv.getsockname()[1])
+        self.got, self.header = b"", None
+        self.start()
+
+    def run(self):
+        c, _ = self.srv.accept()
+        c.settimeout(10)
+        assert protocol.read_until_bar(c) == "FILE2"
+        self.header = protocol.read_file_header(c)
+        tid, size = self.header[1], self.header[3]
+        if self.plan == "reject":
+            protocol.send(c, protocol.encode_file_reject(tid, "rejected"))
+        elif self.plan == "wait":
+            time.sleep(3)
+        else:
+            protocol.send(c, protocol.encode_file_accept(tid))
+            if self.plan == "die_mid":
+                self.got = protocol.recv_exact(c, 1000)
+            else:
+                while len(self.got) < size:
+                    part = c.recv(65536)
+                    if not part:
+                        break
+                    self.got += part
+                if self.plan == "ok":
+                    protocol.send(c, protocol.encode_file_result(tid, "ok", "ok"))
+        c.close()
+
+
+r = FakeReceiver("ok")
+before = sum(1 for k, _ in log if k == "transfer_updated")
+tid = filetransfer.send_file(r.uid, src)
+wait(lambda: status(tid) == "completed", "gửi phải completed", 15)
+r.join(5)
+assert hashlib.sha256(r.got).digest() == hashlib.sha256(blob).digest()
+assert r.header[0] == ME and r.header[2] == "nguon.bin" and r.header[3] == len(blob)
+updates = [d["transfer"] for k, d in log[before:] if k == "transfer_updated" and d["transfer"]["id"] == tid]
+assert len(updates) < 100, "tiến độ phải được giới hạn, không báo mỗi chunk"
+assert updates[-1]["done"] == len(blob) and updates[-1]["status"] == "completed"
+
+r = FakeReceiver("reject")
+tid = filetransfer.send_file(r.uid, src)
+wait(lambda: status(tid) == "rejected", "bị từ chối phải rejected")
+
+r = FakeReceiver("no_result")
+tid = filetransfer.send_file(r.uid, src)
+wait(lambda: status(tid) == "unconfirmed", "gửi xong mà không có kết quả -> unconfirmed", 15)
+
+r = FakeReceiver("die_mid")
+tid = filetransfer.send_file(r.uid, src)
+wait(lambda: status(tid) == "failed", "người nhận đứt giữa chừng -> failed", 15)
+
+r = FakeReceiver("wait")
+tid = filetransfer.send_file(r.uid, src)
+wait(lambda: status(tid) == "waiting", "phải đang chờ người nhận")
+assert filetransfer.cancel(tid)
+wait(lambda: status(tid) == "cancelled", "hủy khi đang chờ -> cancelled")
+
+for bad, why in ((os.path.join(tmp, "khong-co.txt"), "không có file"), (tmp, "là thư mục")):
+    try:
+        filetransfer.send_file(r.uid, bad)
+        raise AssertionError(why)
+    except ValueError:
+        pass
+try:
+    filetransfer.send_file(new_id(), src)
+    raise AssertionError("người nhận offline phải bị từ chối")
+except ValueError:
+    pass
+
+for good in ("a.txt", "Báo cáo cuối kỳ (v2).docx", ".gitignore", "x" * 200):
+    assert filetransfer.safe_filename(good), good
+for bad in ("", ".", "..", "a/b", "a\\b", "C:x", "nul", "COM1.txt", "lpt9", "a ", "a.", "a\nb", "x" * 300, "a*b"):
+    assert not filetransfer.safe_filename(bad), bad
+
+chat.stop()
+print("test_filetransfer: OK")

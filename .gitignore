@@ -10,3 +10,5 @@ __pycache__/
 .firecrawl/
 CLAUDE.md
 _stubs/
+data/
+*.key
