@@ -27,9 +27,30 @@ import gui_theme
 import gui_widgets
 import inspector
 import monitor
+import secure
 import state
 import storage
 import voice
+
+NO_KEY = ("Chưa có khóa nhóm (file data/lanlink.key ở thư mục gốc repo, hoặc biến môi trường LANLINK_KEY).\n\n"
+          "Một máy chạy:  python src/gui_app.py --gen-key\n"
+          "rồi chép data/lanlink.key sang thư mục data/ ở gốc repo trên mọi máy trong nhóm.")
+ALONE_AFTER = 15     # giây: sau khi đăng nhập mà chưa thấy ai thì nhắc kiểm tra khóa / giờ / tường lửa
+
+
+def security_problem(insecure):
+    """Nạp khóa nhóm và bật bảo mật. Trả về câu báo lỗi, hoặc None nếu ổn.
+    Thiếu khóa thì KHÔNG tự chạy không mã hóa; chỉ --insecure (người dùng tự bật) mới tắt."""
+    if insecure:
+        return None
+    try:
+        key = secure.load_key()
+        if key is None:
+            return NO_KEY
+        secure.enable(key)
+    except (ValueError, RuntimeError) as exc:
+        return f"Không bật được bảo mật: {exc}"
+    return None
 
 
 class Bridge(QObject):
@@ -74,6 +95,7 @@ class App:
         self.user, self.settings, self.login_win, self.main_win = None, {}, None, None
         self.ini = QSettings(os.path.join(self.data_dir, "gui.ini"), QSettings.IniFormat)
         self.quitting = False
+        self.alone_timer = None
 
     # ---------------- đường dẫn ----------------
     def resolve_dir(self, path):
@@ -156,8 +178,23 @@ class App:
         chat.load_unread(uid)
         self.ini.setValue("theme", self.settings["theme"])
         gui_theme.apply(self.qapp, self.settings["theme"])
+        self.alone_timer = threading.Timer(ALONE_AFTER, self._warn_if_alone)
+        self.alone_timer.daemon = True
+        self.alone_timer.start()
+
+    def _warn_if_alone(self):
+        # Sai khóa hoặc lệch giờ thì HELLO2 bị bỏ im lặng -> người dùng chỉ thấy danh sách trống, nên nhắc nguyên nhân.
+        with state.lock:
+            alone = not state.peers
+        if alone and self.user is not None:
+            events.error("security", f"Chưa thấy ai online sau {ALONE_AFTER} giây: kiểm tra các máy dùng cùng "
+                                     "file data/lanlink.key, giờ hệ thống (lệch tối đa "
+                                     f"{state.HELLO_MAX_SKEW} giây) và tường lửa.")
 
     def stop_session(self):
+        if self.alone_timer is not None:
+            self.alone_timer.cancel()
+            self.alone_timer = None
         voice.stop()
         filetransfer.cancel_all()
         monitor.stop()
@@ -196,13 +233,34 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=None, help="cổng TCP (mặc định: cổng trống đầu tiên từ 5000)")
     ap.add_argument("--broadcast", default=discovery.DEFAULT_BROADCAST,
                     help="địa chỉ broadcast (127.255.255.255 khi chạy nhiều cửa sổ trên 1 máy không có mạng)")
+    ap.add_argument("--gen-key", action="store_true", help="tạo file khóa nhóm data/lanlink.key rồi thoát")
+    ap.add_argument("--insecure", action="store_true", help="chạy KHÔNG mã hóa (chỉ để chụp Wireshark)")
     args = ap.parse_args(argv)
+
+    if args.gen_key:                                # tạo khóa rồi thoát, không mở cửa sổ nào
+        try:
+            print(f"Đã tạo {secure.gen_key()}.\nChép file này vào thư mục data/ ở gốc repo trên mọi máy "
+                  "trong nhóm (không đưa lên Git).")
+            return 0
+        except FileExistsError:
+            print(f"Đã có {secure.KEY_FILE}. Muốn tạo khóa mới thì xóa file đó trước "
+                  "(cả nhóm sẽ phải chép lại khóa mới).")
+            return 1
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     qapp = QApplication.instance() or QApplication(sys.argv)
     qapp.setApplicationName("LANLink")
     qapp.setWindowIcon(QIcon(gui_widgets.logo_pixmap(64)))
     qapp.setQuitOnLastWindowClosed(False)          # đóng cửa sổ khi bật tray không được thoát app
+
+    problem = security_problem(args.insecure)
+    if problem:
+        QMessageBox.critical(None, "LANLink", problem)
+        return 1
+    if args.insecure:
+        QMessageBox.warning(None, "LANLink", "Đang chạy KHÔNG mã hóa (--insecure): ai cùng mạng cũng đọc được "
+                                             "tin nhắn và file.\nChỉ dùng để chụp Wireshark; mọi máy phải cùng bật "
+                                             "--insecure mới thấy nhau.")
 
     os.makedirs(args.data, exist_ok=True)
     lock = QLockFile(os.path.join(args.data, "lanlink.lock"))

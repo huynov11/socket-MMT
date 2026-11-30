@@ -22,6 +22,7 @@ import uuid
 import events
 import filetransfer
 import protocol
+import secure
 import state
 import storage
 
@@ -30,6 +31,8 @@ on_call = None       # voice gán:   on_call(peer_id, frame_tuple)
 
 _srv = None
 _workers = threading.BoundedSemaphore(state.MAX_WORKERS)
+_preauth = {}                    # ip -> số kết nối chưa qua bắt tay TLS + frame đầu
+_preauth_lock = threading.Lock()
 
 
 class Conn:
@@ -56,6 +59,25 @@ def _close(sock):
 def _me():
     with state.lock:
         return dict(state.me)
+
+
+def _preauth_enter(ip) -> bool:
+    """Giữ 1 suất "chưa xác thực" cho ip. False = ip này đã có quá MAX_PREAUTH_PER_IP kết nối đang chờ."""
+    with _preauth_lock:
+        n = _preauth.get(ip, 0)
+        if n >= state.MAX_PREAUTH_PER_IP:
+            return False
+        _preauth[ip] = n + 1
+        return True
+
+
+def _preauth_leave(ip):
+    with _preauth_lock:
+        n = _preauth.get(ip, 0) - 1
+        if n > 0:
+            _preauth[ip] = n
+        else:
+            _preauth.pop(ip, None)
 
 
 def _register(peer_id, conn):
@@ -148,17 +170,27 @@ def _accept_loop(srv):
                 return
             time.sleep(0.05)
             continue
+        if not _preauth_enter(addr[0]):
+            _close(sock)             # 1 IP mở quá nhiều kết nối chưa xác thực: không cho chiếm hết suất worker
+            continue
         if not _workers.acquire(blocking=False):
+            _preauth_leave(addr[0])
             _close(sock)             # quá tải: từ chối, không tạo thread không giới hạn
             continue
         threading.Thread(target=_worker, args=(sock, addr), daemon=True, name="worker").start()
 
 
 def _worker(sock, addr):
-    """Giữ 1 suất của _workers suốt đời kết nối (chat hoặc file), trả đúng 1 lần ở finally."""
+    """Giữ 1 suất của _workers suốt đời kết nối (chat hoặc file), trả đúng 1 lần ở finally.
+    Bắt tay TLS ở đây (không ở acceptor): kết nối im lặng chỉ giữ thread này, tối đa PREAUTH_TIMEOUT."""
+    pre = True
     try:
-        sock.settimeout(state.HEADER_TIMEOUT)
+        sock.settimeout(min(state.PREAUTH_TIMEOUT, state.HEADER_TIMEOUT))
+        sock = secure.wrap_server(sock)
         kind = protocol.read_until_bar(sock)
+        _preauth_leave(addr[0])
+        pre = False
+        sock.settimeout(state.HEADER_TIMEOUT)
         if kind == "HI2":
             uid, name = protocol.read_hi(sock, kind)
             me = _me()
@@ -174,9 +206,11 @@ def _worker(sock, addr):
                 return
         elif kind == "FILE2":
             filetransfer.handle_incoming_file(sock, addr)
-    except (OSError, protocol.ProtocolError):
+    except (OSError, protocol.ProtocolError):     # ssl.SSLError (bắt tay sai khóa) là lớp con của OSError
         pass
     finally:
+        if pre:
+            _preauth_leave(addr[0])
         _workers.release()
     _close(sock)
 
@@ -259,6 +293,7 @@ def open_chat(peer_id) -> bool:
     sock = None
     try:
         sock = socket.create_connection((peer["ip"], peer["port"]), timeout=state.CONNECT_TIMEOUT)
+        sock = secure.wrap_client(sock)          # bắt tay TLS trong thời hạn CONNECT_TIMEOUT
         sock.settimeout(state.HEADER_TIMEOUT)
         protocol.send(sock, protocol.encode_hi(me["user_id"], me["name"]))
         uid, name = protocol.read_hi(sock)
