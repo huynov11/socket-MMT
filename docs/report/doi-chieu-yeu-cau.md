@@ -14,7 +14,7 @@ Ký hiệu: **Đạt** = có trong code, chỉ ra được chỗ · **Một ph�
 | 3.1 | Broadcast hiện diện mỗi 3 s trên cổng UDP cố định | **Đạt** | `state.BROADCAST_INTERVAL = 3`, `UDP_PORT = 9999`; `discovery._broadcaster` |
 | 3.1 | Nghe cổng đó, giữ danh sách online (tên, IP, TCP port, status) | **Đạt** | `discovery.handle_packet` → `state.peers`; IP lấy từ `recvfrom` |
 | 3.1 | Im quá 10 s thì xóa khỏi danh sách | **Đạt** | `state.PEER_TIMEOUT = 10`; `discovery.remove_expired`, thread reaper chạy mỗi 1 s |
-| 3.1 | Báo khi có người online / offline | **Một phần** | Danh sách và số "N peer online" ở thanh trạng thái cập nhật ngay (`gui_main.py:1097`), nhưng **không có thông báo riêng** kiểu "Minh is online" như ví dụ của đề |
+| 3.1 | Báo khi có người online / offline | **Đạt** | Sự kiện `peer_online` / `peer_offline` → thông báo "X vừa online" / "X vừa offline" (`gui_main.py:1097`), kèm danh sách và số "N peer online" cập nhật ngay |
 | 3.2 | Đặt trạng thái online / away | **Đạt** | Menu đổi trạng thái → `discovery.set_status` (`gui_main.py:1021`), gửi HELLO2 ngay |
 | 3.2 | Trạng thái nằm trong gói broadcast và hiện trong danh sách | **Đạt** | Trường `<status>` của `HELLO2`; chấm màu trạng thái cạnh tên |
 | 3.3 | Chọn peer thì mở kết nối TCP | **Đạt** | `chat.open_chat` (bắt tay `HI2`) |
@@ -105,4 +105,4 @@ Thử tay giao diện (2 cửa sổ trên 1 máy, `--broadcast 127.255.255.255`)
 
 1. ~~Ảnh Wireshark~~ — đã có (mục 9.2 báo cáo).
 2. ~~Báo cáo~~ — đã xong (`docs/report/BAO_CAO.docx`).
-3. Nên có: thông báo riêng khi có người online / offline (đề mục 3.1); sửa lỗi danh sách trống ở cửa sổ B.
+3. ~~Thông báo riêng khi có người online / offline~~ — đã thêm. Nên có: sửa lỗi danh sách trống ở cửa sổ B.

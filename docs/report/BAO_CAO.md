@@ -146,7 +146,7 @@ Hệ quả là bên nhận nghe thấy cùng một người từ nhiều IP, và
 
 ![Chạy thật 2 cửa sổ trên 1 máy: Hoang A gửi tin, Hoang B nhận được; bên gửi hiện "Đã nhận", thanh dưới ghi TLS 1.3](img/chat-that-2-cua-so.png)
 
-- Danh sách bên trái hiện tên, trạng thái (chấm màu) và số tin chưa đọc của từng người; thanh dưới cùng ghi số peer online, cổng TCP/UDP và "TLS 1.3".
+- Danh sách bên trái hiện tên, trạng thái (chấm màu) và số tin chưa đọc của từng người; thanh dưới cùng ghi số peer online, cổng TCP/UDP và "TLS 1.3". Khi có người mới online hoặc quá 10 s không thấy (offline), chương trình báo "X vừa online" / "X vừa offline" (thông báo hệ điều hành, hoặc thanh trạng thái khi cửa sổ đang mở).
 - Đổi trạng thái online/away ở menu tài khoản; gói HELLO2 được gửi ngay.
 - Tin từ người không phải người đang chat được lưu và hiện huy hiệu số chưa đọc, kèm thông báo của hệ điều hành.
 - Trang Truyền file hiện thanh tiến độ %, tốc độ, thời gian còn lại, nút Hủy.
@@ -243,9 +243,9 @@ Thử bằng tay trên một máy (hai cửa sổ, `--broadcast 127.255.255.255`
 
 ## 11. Kết luận và phân công
 
-Nhóm hoàn thành đủ các yêu cầu chức năng của đề: tìm người bằng UDP broadcast, trạng thái online/away, chat TCP với nhiều người kèm đếm tin chưa đọc, gửi file có tiến độ phần trăm trong thread riêng, protocol có header độ dài, xử lý lỗi không làm chương trình crash; giao diện GUI không bị tin đến làm hỏng. Ngoài đề, nhóm thêm lưu lịch sử, xác nhận đã nhận, gọi thoại, đo mạng và lớp bảo mật.
+Nhóm hoàn thành đủ các yêu cầu chức năng của đề: tìm người bằng UDP broadcast kèm thông báo khi có người online/offline, trạng thái online/away, chat TCP với nhiều người kèm đếm tin chưa đọc, gửi file có tiến độ phần trăm trong thread riêng, protocol có header độ dài, xử lý lỗi không làm chương trình crash; giao diện GUI không bị tin đến làm hỏng. Ngoài đề, nhóm thêm lưu lịch sử, xác nhận đã nhận, gọi thoại, đo mạng và lớp bảo mật.
 
-Hạn chế: chưa thử nhiều trên hai máy thật trong các mạng khác nhau; danh sách peer đôi khi chỉ hiện người mới sau khi người đó nhắn tin tới; giao diện chưa có thông báo riêng kiểu "X vừa online"; âm thanh cuộc gọi chưa mã hóa.
+Hạn chế: chưa thử nhiều trên hai máy thật trong các mạng khác nhau; danh sách peer đôi khi chỉ hiện người mới sau khi người đó nhắn tin tới; âm thanh cuộc gọi chưa mã hóa.
 
 | Thành viên | Phụ trách |
 |---|---|
